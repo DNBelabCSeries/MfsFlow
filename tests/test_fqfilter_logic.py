@@ -84,6 +84,77 @@ class FqfilterLogicTests(unittest.TestCase):
         self.assertEqual(rolled["UMI"], (10, 9))
         self.assertEqual(rolled["cDNA"], (150, 127))
 
+    def test_build_rust_fqfilter_spec_and_resolve_mfs_accel(self):
+        import tempfile
+        from mfsflow.stages.filtering import _build_rust_fqfilter_spec
+        from mfsflow.tool_runtime import resolve_mfs_accel
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            r1 = os.path.join(tmpdir, "sample_R1.part_001")
+            r2 = os.path.join(tmpdir, "sample_R2.part_001")
+            for p in (r1, r2):
+                with open(p, "w", encoding="utf-8") as handle:
+                    handle.write("@r1\nACGT\n+\nIIII\n")
+
+            cfg = {
+                "sequence_files": {
+                    "file1": {
+                        "name": "/data/sample_R1.fastq.gz",
+                        "base_definition": ["UMI(12-21)", "cDNA(22-100)"],
+                        "find_pattern": "ATTGCGCAATG;1",
+                    },
+                    "file2": {
+                        "name": "/data/sample_R2.fastq.gz",
+                        "base_definition": ["cDNA(1-80)", "BC(81-100)"],
+                    },
+                },
+                "filter_cutoffs": {
+                    "BC_filter": {"num_bases": 4, "phred": 5},
+                    "UMI_filter": {"num_bases": 3, "phred": 5},
+                },
+            }
+            spec = _build_rust_fqfilter_spec(cfg, ".part_001", tmpdir, "proj")
+            self.assertEqual(spec["groups"], [{"files": [r1, r2], "fixed_bc": None}])
+            self.assertEqual(spec["base_definitions"][0]["UMI"], [[11, 21]])
+            self.assertEqual(spec["patterns"][0], {"seq": "ATTGCGCAATG", "max_mm": 1})
+            self.assertIsNone(spec["patterns"][1])
+            self.assertEqual(spec["bc_filter"], [4, 5])
+
+            fake_bin = os.path.join(tmpdir, "mfs-accel")
+            with open(fake_bin, "wb") as handle:
+                handle.write(b"#!/bin/sh\n")
+            os.chmod(fake_bin, 0o755)
+            self.assertEqual(resolve_mfs_accel({"mfs_accel_exec": fake_bin}), fake_bin)
+
+    def test_build_rust_streaming_fqfilter_spec_builds_sharded_outputs(self):
+        import tempfile
+        from mfsflow.stages.filtering import _build_rust_streaming_fqfilter_spec
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            r1 = os.path.join(tmpdir, "sample_R1.fastq.gz")
+            r2 = os.path.join(tmpdir, "sample_R2.fastq.gz")
+            for p in (r1, r2):
+                with open(p, "wb") as handle:
+                    handle.write(b"FASTQ")
+
+            cfg = {
+                "sequence_files": {
+                    "file1": {"name": r1, "base_definition": ["cDNA(1-50)"]},
+                    "file2": {"name": r2, "base_definition": ["cDNA(1-50)", "BC(51-70)"]},
+                },
+                "filter_cutoffs": {
+                    "BC_filter": {"num_bases": 4, "phred": 5},
+                    "UMI_filter": {"num_bases": 3, "phred": 5},
+                },
+            }
+            spec = _build_rust_streaming_fqfilter_spec(
+                cfg, [".part_001", ".part_002"], tmpdir, "proj", threads=8
+            )
+            self.assertEqual(spec["threads"], 8)
+            self.assertEqual(len(spec["out_bams"]), 2)
+            self.assertTrue(spec["out_bams"][0].endswith("proj.part_001.raw.tagged.bam"))
+            self.assertTrue(spec["out_bams"][1].endswith("proj.part_002.raw.tagged.bam"))
+
 
 if __name__ == "__main__":
     unittest.main()

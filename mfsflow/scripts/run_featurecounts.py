@@ -1711,6 +1711,132 @@ def _load_prefiltered_unused_bc_reads(out_dir, project):
         return 0
 
 
+def _resolve_mfs_accel(config):
+    """Return path to native mfs-accel executable if available, else None."""
+    try:
+        from mfsflow.tool_runtime import resolve_mfs_accel
+        return resolve_mfs_accel(config)
+    except ImportError:
+        return None
+
+
+def run_rust_fc_postprocessing(
+    mfs_accel_exec,
+    fc_outputs,
+    total_threads,
+    gtf_file,
+    intron_saf,
+    collect_coverage,
+    coverage_fractions,
+    coverage_sample_seed,
+):
+    """Run native Rust mfs-accel fc-postprocess for each FC-BAM concurrently."""
+    worker_count = max(1, len(fc_outputs))
+    threads_per_worker = max(1, int(total_threads) // worker_count)
+    jobs = []
+    started = time.perf_counter()
+    print(
+        f"Rust FC-BAM post-processing ({mfs_accel_exec}): "
+        f"{worker_count} worker(s), {threads_per_worker} thread(s)/worker.",
+        flush=True,
+    )
+
+    try:
+        for source_label, fc_bam, strand_mode in fc_outputs:
+            processed_bam = _temporary_output_path(fc_bam, suffix=".processed.bam")
+            result_json = _temporary_output_path(fc_bam, suffix=".postprocess.json")
+            cmd = [
+                mfs_accel_exec,
+                "fc-postprocess",
+                "--input",
+                fc_bam,
+                "--output",
+                processed_bam,
+                "--stats-out",
+                result_json,
+                "--source-label",
+                source_label,
+                "--strand-mode",
+                str(strand_mode),
+                "--coverage-sample-fraction",
+                str(coverage_fractions[source_label]),
+                "--coverage-sample-seed",
+                str(coverage_sample_seed),
+                "--threads",
+                str(threads_per_worker),
+            ]
+            if gtf_file and os.path.exists(gtf_file):
+                cmd.extend(["--gtf", gtf_file])
+            if intron_saf and os.path.exists(intron_saf):
+                cmd.extend(["--intron-saf", intron_saf])
+            if collect_coverage:
+                cmd.append("--collect-coverage")
+
+            proc = subprocess.Popen(cmd)
+            jobs.append(
+                {
+                    "source": source_label,
+                    "input": fc_bam,
+                    "output": processed_bam,
+                    "result": result_json,
+                    "process": proc,
+                }
+            )
+
+        for job in jobs:
+            job["process"].wait()
+
+        failures = [
+            f"{job['source']} rc={job['process'].returncode}"
+            for job in jobs
+            if job["process"].returncode != 0
+        ]
+        if failures:
+            raise RuntimeError("Rust FC-BAM post-processing failed: " + "; ".join(failures))
+
+        results = []
+        for job in jobs:
+            if not os.path.exists(job["output"]) or os.path.getsize(job["output"]) == 0:
+                raise RuntimeError(
+                    f"Rust FC-BAM post-processing produced no BAM for {job['source']}: {job['output']}"
+                )
+            with open(job["result"], "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+            results.append(
+                (
+                    job["source"],
+                    job["input"],
+                    job["output"],
+                    payload.get("read_stats", {}),
+                    payload.get("coverage", [0] * 100),
+                    int(payload.get("coverage_reads", 0)),
+                )
+            )
+        print(
+            f"Rust FC-BAM post-processing finished ({time.perf_counter() - started:.2f}s).",
+            flush=True,
+        )
+        return results
+    except BaseException:
+        for job in jobs:
+            proc = job["process"]
+            if proc.poll() is None:
+                proc.terminate()
+        for job in jobs:
+            proc = job["process"]
+            proc.wait()
+            for key in ("output", "result"):
+                path = job[key]
+                if os.path.exists(path):
+                    os.remove(path)
+        raise
+    finally:
+        for job in jobs:
+            result_json = job["result"]
+            if os.path.exists(result_json):
+                os.remove(result_json)
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -1773,7 +1899,13 @@ def main():
     saf_paths = saf_paths_from_prefix(saf_prefix)
 
     collect_coverage = bool(config.get('make_stats', True))
-    gene_models = load_gene_models(gtf_file) if collect_coverage else {}
+    performance_opts = config.get("performance_opts", {}) or {}
+    use_rust_postprocess = _config_bool(
+        performance_opts.get("use_rust_fc_postprocess"),
+        default=True,
+    )
+    mfs_accel_exec = _resolve_mfs_accel(config) if use_rust_postprocess else None
+    gene_models = load_gene_models(gtf_file) if (collect_coverage and not mfs_accel_exec) else {}
 
     fc_outputs = []
     total_read_stats = collections.defaultdict(lambda: collections.defaultdict(int))
@@ -1810,11 +1942,17 @@ def main():
     )
     intron_index, intron_starts = ({}, {})
     if count_introns and not use_r_order:
-        intron_index, intron_starts = load_saf_interval_index(saf_paths["intron"])
-        print(
-            f"Using hybrid counting: exon featureCounts + Python intron assignment "
-            f"({sum(len(v) for v in intron_index.values())} intron intervals)."
-        )
+        if mfs_accel_exec:
+            print(
+                f"Using hybrid counting: exon featureCounts + Rust intron assignment "
+                f"({saf_paths['intron']})."
+            )
+        else:
+            intron_index, intron_starts = load_saf_interval_index(saf_paths["intron"])
+            print(
+                f"Using hybrid counting: exon featureCounts + Python intron assignment "
+                f"({sum(len(v) for v in intron_index.values())} intron intervals)."
+            )
     elif use_r_order:
         print("Using R-order counting: exon featureCounts followed by intron featureCounts.")
 
@@ -1926,7 +2064,46 @@ def main():
 
     staged_final_bam = _temporary_output_path(final_bam, suffix=".tmp.bam")
     try:
-        if use_parallel_postprocess:
+        if mfs_accel_exec:
+            intron_saf_arg = saf_paths["intron"] if (count_introns and not use_r_order) else None
+            rust_results = run_rust_fc_postprocessing(
+                mfs_accel_exec,
+                fc_outputs,
+                num_threads,
+                gtf_file,
+                intron_saf_arg,
+                collect_coverage,
+                coverage_fractions,
+                gene_body_sample_seed,
+            )
+            processed_bams = [result[2] for result in rust_results]
+            try:
+                if len(processed_bams) == 1:
+                    os.replace(processed_bams[0], staged_final_bam)
+                else:
+                    print(
+                        f"Concatenating {len(processed_bams)} Rust-processed FC-BAMs in source order...",
+                        flush=True,
+                    )
+                    subprocess.check_call(
+                        [samtools_exec, "cat", "-o", staged_final_bam] + processed_bams
+                    )
+
+                for source_label, _fc_bam, _processed_bam, r_stats, cov, cov_reads in rust_results:
+                    merge_stats(total_read_stats, r_stats)
+                    if source_label == "UMI":
+                        merge_coverage(total_cov_umi, cov)
+                        total_cov_umi_reads += cov_reads
+                        total_cov_umi_fraction = coverage_fractions[source_label]
+                    else:
+                        merge_coverage(total_cov_int, cov)
+                        total_cov_int_reads += cov_reads
+                        total_cov_int_fraction = coverage_fractions[source_label]
+            finally:
+                for processed_bam in processed_bams:
+                    if os.path.exists(processed_bam):
+                        os.remove(processed_bam)
+        elif use_parallel_postprocess:
             parallel_results = run_parallel_fc_postprocessing(
                 fc_outputs,
                 samtools_exec,

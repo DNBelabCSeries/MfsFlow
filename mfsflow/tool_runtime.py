@@ -280,3 +280,32 @@ def persist_tool_paths(yaml_file, config, resolved):
         raise RuntimeError(
             f"Resolved tool paths but could not update run configuration {yaml_file}: {exc}"
         ) from exc
+
+
+def resolve_mfs_accel(config=None):
+    """Return path to native mfs-accel executable if available, else None."""
+    cfg = config or {}
+    configured = cfg.get("mfs_accel_exec")
+    if configured:
+        expanded = os.path.expanduser(str(configured))
+        if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
+            return expanded
+        found = shutil.which(expanded)
+        if found:
+            return found
+
+    toolkit_dir = str(cfg.get("toolkit_directory") or "").strip()
+    if toolkit_dir and bundled_tools_supported():
+        try:
+            candidate = resolve_bundled_tool("mfs-accel", toolkit_dir)
+            if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        except Exception:
+            pass
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    local_release = os.path.join(repo_root, "crates", "mfs-accel", "target", "release", "mfs-accel")
+    if os.path.isfile(local_release) and os.access(local_release, os.X_OK):
+        return local_release
+
+    return shutil.which("mfs-accel")

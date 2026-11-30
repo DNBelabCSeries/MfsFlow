@@ -114,10 +114,16 @@ jobs:
           components: rustfmt, clippy
 
       - name: Check formatting
-        run: cargo fmt --manifest-path crates/mfs-stitcher/Cargo.toml -- --check
+        run: |
+          cargo fmt --manifest-path crates/mfs-stitcher/Cargo.toml -- --check
+          cargo fmt --manifest-path crates/mfs-accel/Cargo.toml -- --check
 
       - name: Run Clippy
-        run: cargo clippy --locked --manifest-path crates/mfs-stitcher/Cargo.toml --all-targets -- -D warnings
+        run: |
+          cargo clippy --locked --manifest-path crates/mfs-stitcher/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path crates/mfs-accel/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rust tests
-        run: cargo test --locked --manifest-path crates/mfs-stitcher/Cargo.toml
+        run: |
+          cargo test --locked --manifest-path crates/mfs-stitcher/Cargo.toml
+          cargo test --locked --manifest-path crates/mfs-accel/Cargo.toml

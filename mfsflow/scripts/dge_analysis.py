@@ -738,6 +738,64 @@ def cluster_with_global(bc_args):
     
     return res_bc, res_ex, res_in, res_inex, res_corr, global_dist_counts, gene_dist_counts
 
+def _resolve_mfs_accel(config):
+    try:
+        from mfsflow.tool_runtime import resolve_mfs_accel
+        return resolve_mfs_accel(config)
+    except ImportError:
+        return None
+
+
+def run_rust_dge(
+    mfs_accel_exec,
+    input_bam,
+    out_dir,
+    project,
+    barcode_list,
+    gene_list,
+    gene_names_ref,
+    ham_dist,
+    count_introns,
+    collect_global_umis,
+    read_count_unit,
+    out_ub_bam,
+    samtools_exec,
+    tmp_root,
+    threads,
+):
+    """Execute native Rust mfs-accel dge for Pass 1, UMI clustering, MEX, and UB BAM."""
+    scratch_dir = os.fspath(tmp_root) if tmp_root else os.path.join(out_dir, "intermediate")
+    os.makedirs(scratch_dir, exist_ok=True)
+    fd, spec_path = tempfile.mkstemp(
+        prefix=f".{project}.dge_spec.",
+        suffix=".json",
+        dir=scratch_dir,
+    )
+    os.close(fd)
+    spec_payload = {
+        "input_bam": input_bam,
+        "out_dir": out_dir,
+        "project": project,
+        "barcodes": list(barcode_list),
+        "genes": [[g_id, gene_names_ref.get(g_id, g_id)] for g_id in gene_list],
+        "ham_dist": int(ham_dist),
+        "count_introns": bool(count_introns),
+        "collect_global_umis": bool(collect_global_umis),
+        "read_count_unit": read_count_unit,
+        "out_ub_bam": out_ub_bam,
+        "samtools_exec": samtools_exec,
+        "tmp_root": os.fspath(tmp_root) if tmp_root else None,
+        "threads": max(1, int(threads)),
+    }
+    try:
+        with open(spec_path, "w", encoding="utf-8") as handle:
+            json.dump(spec_payload, handle)
+        subprocess.check_call([mfs_accel_exec, "dge", "--spec", spec_path])
+    finally:
+        if os.path.exists(spec_path):
+            os.remove(spec_path)
+
+
 def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=None):
     analysis_started = time.perf_counter()
 
@@ -788,6 +846,55 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
     log_phase("prepare indexed BAM", indexing_started)
 
     try:
+        use_rust_dge = _as_bool(performance_opts.get("use_rust_dge"), default=True)
+        mfs_accel_exec = _resolve_mfs_accel(config) if use_rust_dge else None
+        if mfs_accel_exec:
+            rust_started = time.perf_counter()
+            print(f"Running Rust DGE ({mfs_accel_exec}, {threads} threads)...", flush=True)
+            target_ub_bam = None
+            if make_sorted_bam:
+                target_ub_bam = out_bam
+            elif make_ub_bam:
+                target_ub_bam = out_bam or os.path.join(
+                    out_dir, f"{project}.filtered.Aligned.GeneTagged.UBcorrected.bam"
+                )
+            read_count_unit = (
+                "read_pairs"
+                if str(config.get("read_layout", "PE")).upper() == "PE"
+                else "reads"
+            )
+            run_rust_dge(
+                mfs_accel_exec,
+                bam_file,
+                out_dir,
+                project,
+                barcode_list,
+                gene_list,
+                gene_names_ref,
+                ham_dist,
+                count_introns,
+                collect_global_umis,
+                read_count_unit,
+                target_ub_bam,
+                samtools_exec,
+                performance_opts.get("tmp_root"),
+                threads,
+            )
+            log_phase("Rust DGE core", rust_started)
+            if _as_bool(config.get("make_h5ad", True), default=True):
+                h5ad_started = time.perf_counter()
+                print("Exporting combined H5AD...")
+                h5ad_path = export_h5ad(out_dir, project, config=config)
+                print(f"H5AD written: {h5ad_path}")
+                log_phase("export H5AD", h5ad_started)
+            if make_sorted_bam and target_ub_bam:
+                idx_started = time.perf_counter()
+                print("Indexing Final BAM...")
+                _index_bam(target_ub_bam, samtools_exec, threads)
+                log_phase("index UB-corrected BAM", idx_started)
+            log_phase("DGE total", analysis_started)
+            return
+
         # Get Chromosomes
         with pysam.AlignmentFile(bam_file, "rb") as b:
             references = list(b.references)

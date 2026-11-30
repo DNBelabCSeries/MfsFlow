@@ -49,6 +49,43 @@ class DgeMatrixTests(unittest.TestCase):
             output_dir = os.path.join(tmpdir, "expression", "sample.exon.umi")
             self.assertEqual(os.listdir(output_dir), [])
 
+    def test_run_rust_dge_writes_spec_invokes_binary_and_cleans_up(self):
+        import json
+        from mfsflow.scripts.dge_analysis import run_rust_dge
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            seen_specs = []
+
+            def fake_check_call(cmd):
+                spec_path = cmd[cmd.index("--spec") + 1]
+                with open(spec_path, "r", encoding="utf-8") as handle:
+                    seen_specs.append(json.load(handle))
+
+            with mock.patch("mfsflow.scripts.dge_analysis.subprocess.check_call", side_effect=fake_check_call):
+                run_rust_dge(
+                    "/usr/local/bin/mfs-accel",
+                    "in.bam",
+                    tmpdir,
+                    "sample",
+                    ["A1", "A2"],
+                    ["G1"],
+                    {"G1": "Gene1"},
+                    1,
+                    True,
+                    True,
+                    "read_pairs",
+                    "out.ub.bam",
+                    "samtools",
+                    tmpdir,
+                    16,
+                )
+
+            self.assertEqual(len(seen_specs), 1)
+            self.assertEqual(seen_specs[0]["barcodes"], ["A1", "A2"])
+            self.assertEqual(seen_specs[0]["genes"], [["G1", "Gene1"]])
+            self.assertEqual(seen_specs[0]["threads"], 16)
+            self.assertFalse(any(name.endswith(".json") for name in os.listdir(tmpdir)))
+
 
 if __name__ == "__main__":
     unittest.main()

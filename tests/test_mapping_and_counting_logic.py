@@ -29,10 +29,12 @@ from mfsflow.scripts.read_utils import is_pair_representative
 from mfsflow.scripts.run_featurecounts import (
     _config_bool,
     _load_prefiltered_unused_bc_reads,
+    _resolve_mfs_accel,
     build_featurecounts_cmd,
     normalize_read_category,
     resolve_counting_strand_modes,
     run_parallel_fc_postprocessing,
+    run_rust_fc_postprocessing,
     should_count_read,
     update_read_stats,
 )
@@ -610,6 +612,72 @@ class MappingAndCountingLogicTests(unittest.TestCase):
             for line in src.splitlines():
                 if "'cat'" in line or '"cat"' in line:
                     self.assertNotIn("-@", line, msg=f"Found unsupported -@ with samtools cat: {line}")
+
+    def test_resolve_mfs_accel_prefers_explicit_executable(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            accel = os.path.join(tmpdir, "mfs-accel")
+            with open(accel, "wb") as handle:
+                handle.write(b"#!/bin/sh\n")
+            os.chmod(accel, 0o755)
+            self.assertEqual(_resolve_mfs_accel({"mfs_accel_exec": accel}), accel)
+
+    def test_run_rust_fc_postprocessing_collects_outputs_in_order(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            internal = os.path.join(tmpdir, "internal.bam")
+            umi = os.path.join(tmpdir, "umi.bam")
+            gtf = os.path.join(tmpdir, "genes.gtf")
+            saf = os.path.join(tmpdir, "introns.saf")
+            for path in (internal, umi, gtf, saf):
+                with open(path, "wb") as handle:
+                    handle.write(b"DATA")
+
+            launched = []
+
+            class FakeProc:
+                def __init__(self, cmd):
+                    launched.append(cmd)
+                    self.returncode = 0
+                    out_bam = cmd[cmd.index("--output") + 1]
+                    stats_json = cmd[cmd.index("--stats-out") + 1]
+                    source = cmd[cmd.index("--source-label") + 1]
+                    with open(out_bam, "wb") as handle:
+                        handle.write(b"OUTBAM")
+                    with open(stats_json, "w", encoding="utf-8") as handle:
+                        json.dump(
+                            {
+                                "read_stats": {source: {"Exon": 2}},
+                                "coverage": [1.0] * 100,
+                                "coverage_reads": 2,
+                            },
+                            handle,
+                        )
+
+                def poll(self):
+                    return self.returncode
+
+                def wait(self):
+                    return self.returncode
+
+            with mock.patch("mfsflow.scripts.run_featurecounts.subprocess.Popen", side_effect=FakeProc):
+                results = run_rust_fc_postprocessing(
+                    "/usr/local/bin/mfs-accel",
+                    [("Internal", internal, 0), ("UMI", umi, 1)],
+                    16,
+                    gtf,
+                    saf,
+                    True,
+                    {"Internal": 0.5, "UMI": 0.25},
+                    42,
+                )
+
+            self.assertEqual([r[0] for r in results], ["Internal", "UMI"])
+            self.assertEqual(results[0][3]["Internal"]["Exon"], 2)
+            self.assertEqual(results[1][3]["UMI"]["Exon"], 2)
+            self.assertIn("--collect-coverage", launched[0])
+            self.assertEqual(launched[0][launched[0].index("--threads") + 1], "8")
+            for r in results:
+                if os.path.exists(r[2]):
+                    os.remove(r[2])
 
 
 if __name__ == "__main__":
