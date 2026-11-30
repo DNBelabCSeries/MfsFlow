@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -10,6 +11,7 @@ use rayon::prelude::*;
 use rust_htslib::bam::header::HeaderRecord;
 use rust_htslib::bam::record::Aux;
 use rust_htslib::bam::{CompressionLevel, Header, Record, Writer};
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
 #[derive(Args, Debug, Clone)]
@@ -111,18 +113,19 @@ fn read_fastq_record(
     reader: &mut dyn BufRead,
     source: &str,
     record_number: usize,
+    plus_buf: &mut Vec<u8>,
 ) -> Result<Option<FastqRecord>> {
-    let mut header = Vec::new();
+    let mut header = Vec::with_capacity(128);
     let n = reader.read_until(b'\n', &mut header)?;
     if n == 0 {
         return Ok(None);
     }
 
-    let mut seq = Vec::new();
-    let mut plus = Vec::new();
-    let mut qual = Vec::new();
+    let mut seq = Vec::with_capacity(256);
+    plus_buf.clear();
+    let mut qual = Vec::with_capacity(256);
     let n_seq = reader.read_until(b'\n', &mut seq)?;
-    let n_plus = reader.read_until(b'\n', &mut plus)?;
+    let n_plus = reader.read_until(b'\n', plus_buf)?;
     let n_qual = reader.read_until(b'\n', &mut qual)?;
     if n_seq == 0 || n_plus == 0 || n_qual == 0 {
         bail!("Incomplete FASTQ record {record_number} in {source}");
@@ -130,13 +133,13 @@ fn read_fastq_record(
 
     trim_line_end(&mut header);
     trim_line_end(&mut seq);
-    trim_line_end(&mut plus);
+    trim_line_end(plus_buf);
     trim_line_end(&mut qual);
 
     if !header.starts_with(b"@") {
         bail!("Invalid FASTQ header at record {record_number} in {source}");
     }
-    if !plus.starts_with(b"+") {
+    if !plus_buf.starts_with(b"+") {
         bail!("Invalid FASTQ separator at record {record_number} in {source}");
     }
     if seq.is_empty() {
@@ -259,14 +262,80 @@ fn extract_seq(
     }
 }
 
-fn add_q30(q30_stats: &mut BTreeMap<String, (u64, u64)>, label: &str, qual: &[u8]) {
+#[derive(Default, Clone, Copy)]
+struct MateQ30 {
+    all: (u64, u64),
+    bc: (u64, u64),
+    umi: (u64, u64),
+    cdna: (u64, u64),
+}
+
+#[derive(Default)]
+struct Q30Counters {
+    mates: Vec<MateQ30>,
+}
+
+impl Q30Counters {
+    fn mate_mut(&mut self, idx: usize) -> &mut MateQ30 {
+        if idx >= self.mates.len() {
+            self.mates.resize_with(idx + 1, MateQ30::default);
+        }
+        &mut self.mates[idx]
+    }
+
+    fn merge(&mut self, other: &Q30Counters) {
+        if other.mates.len() > self.mates.len() {
+            self.mates.resize_with(other.mates.len(), MateQ30::default);
+        }
+        for (dst, src) in self.mates.iter_mut().zip(other.mates.iter()) {
+            dst.all.0 += src.all.0;
+            dst.all.1 += src.all.1;
+            dst.bc.0 += src.bc.0;
+            dst.bc.1 += src.bc.1;
+            dst.umi.0 += src.umi.0;
+            dst.umi.1 += src.umi.1;
+            dst.cdna.0 += src.cdna.0;
+            dst.cdna.1 += src.cdna.1;
+        }
+    }
+
+    fn to_btree_map(&self) -> BTreeMap<String, (u64, u64)> {
+        let mut out = BTreeMap::new();
+        for (i, m) in self.mates.iter().enumerate() {
+            let label = format!("R{}", i + 1);
+            if m.all.0 > 0 {
+                out.insert(label.clone(), m.all);
+            }
+            if m.bc.0 > 0 {
+                out.insert(format!("{label}_BC"), m.bc);
+            }
+            if m.umi.0 > 0 {
+                out.insert(format!("{label}_UMI"), m.umi);
+            }
+            if m.cdna.0 > 0 {
+                out.insert(format!("{label}_cDNA"), m.cdna);
+            }
+        }
+        rollup_q30_totals(&mut out);
+        out
+    }
+}
+
+fn add_q30_slot(slot: &mut (u64, u64), qual: &[u8]) {
     if qual.is_empty() || qual == b"*" {
         return;
     }
     let q30_count = qual.iter().filter(|&&b| b >= 63).count() as u64;
-    let entry = q30_stats.entry(label.to_string()).or_insert((0, 0));
-    entry.0 += qual.len() as u64;
-    entry.1 += q30_count;
+    slot.0 += qual.len() as u64;
+    slot.1 += q30_count;
+}
+
+fn bc_stats_inc(bc_stats: &mut FxHashMap<Vec<u8>, u64>, bc: &[u8]) {
+    if let Some(cnt) = bc_stats.get_mut(bc) {
+        *cnt += 1;
+    } else {
+        bc_stats.insert(bc.to_vec(), 1);
+    }
 }
 
 fn check_qual(qual: &[u8], max_lowq: usize, phred_cutoff: usize) -> bool {
@@ -294,23 +363,35 @@ fn rollup_q30_totals(q30_stats: &mut BTreeMap<String, (u64, u64)>) {
     }
 }
 
+#[derive(Default)]
+struct BamWriteScratch {
+    rec: Record,
+    phred_qual: Vec<u8>,
+}
+
 fn write_bam_record(
     writer: &mut Writer,
+    scratch: &mut BamWriteScratch,
     qname: &[u8],
     flag: u16,
     seq: &[u8],
     qual: &[u8],
     tags: &BarcodeTags<'_>,
 ) -> Result<()> {
-    let mut rec = Record::new();
-    let phred_qual: Vec<u8> = qual.iter().map(|&b| b.saturating_sub(33)).collect();
-    rec.set(qname, None, seq, &phred_qual);
-    rec.set_flags(flag);
-    rec.push_aux(b"CR", Aux::String(tags.bc))?;
-    rec.push_aux(b"UR", Aux::String(tags.umi))?;
-    rec.push_aux(b"CY", Aux::String(tags.bc_q))?;
-    rec.push_aux(b"UY", Aux::String(tags.umi_q))?;
-    writer.write(&rec)?;
+    scratch.phred_qual.clear();
+    scratch
+        .phred_qual
+        .extend(qual.iter().map(|&b| b.saturating_sub(33)));
+    scratch.rec.set(qname, None, seq, &scratch.phred_qual);
+    scratch.rec.set_flags(flag);
+    for tag in [b"CR", b"UR", b"CY", b"UY"] {
+        let _ = scratch.rec.remove_aux(tag);
+    }
+    scratch.rec.push_aux(b"CR", Aux::String(tags.bc))?;
+    scratch.rec.push_aux(b"UR", Aux::String(tags.umi))?;
+    scratch.rec.push_aux(b"CY", Aux::String(tags.bc_q))?;
+    scratch.rec.push_aux(b"UY", Aux::String(tags.umi_q))?;
+    writer.write(&scratch.rec)?;
     Ok(())
 }
 
@@ -344,9 +425,16 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
     let _ = writer.set_threads(spec.threads.max(1));
     let _ = writer.set_compression_level(CompressionLevel::Level(1));
 
-    let mut bc_stats: HashMap<Vec<u8>, u64> = HashMap::new();
-    let mut q30_stats: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut bc_stats: FxHashMap<Vec<u8>, u64> = FxHashMap::default();
+    let mut q30_counters = Q30Counters::default();
     let mut total: usize = 0;
+    let mut plus_buf = Vec::with_capacity(256);
+    let mut bam_scratch = BamWriteScratch::default();
+
+    let mut final_bc = Vec::new();
+    let mut final_bc_q = Vec::new();
+    let mut final_umi = Vec::new();
+    let mut final_umi_q = Vec::new();
 
     'groups: for group in &spec.groups {
         if spec.read_limit > 0 && total >= spec.read_limit {
@@ -369,73 +457,18 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
                 break 'groups;
             }
             record_number += 1;
-            let mut records: Vec<Option<FastqRecord>> = Vec::with_capacity(readers.len());
-            for (reader, label) in readers.iter_mut().zip(labels.iter()) {
-                records.push(read_fastq_record(reader.as_mut(), label, record_number)?);
-            }
-
-            let any_some = records.iter().any(Option::is_some);
-            let all_some = records.iter().all(Option::is_some);
-            if !any_some {
+            let Some(records) =
+                read_mate_group_records(&mut readers, &labels, record_number, &mut plus_buf)?
+            else {
                 break;
-            }
-            if !all_some {
-                let ended: Vec<&str> = records
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.is_none())
-                    .map(|(i, _)| labels[i].as_str())
-                    .collect();
-                let remaining: Vec<&str> = records
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.is_some())
-                    .map(|(i, _)| labels[i].as_str())
-                    .collect();
-                bail!(
-                    "FASTQ mate count mismatch at record {record_number}; ended: {}; still has data: {}",
-                    ended.join(", "),
-                    remaining.join(", ")
-                );
-            }
-
-            let records: Vec<FastqRecord> = records.into_iter().map(Option::unwrap).collect();
-            if records.len() == 2 {
-                let id1 = canonical_fastq_read_id(&records[0].header);
-                let id2 = canonical_fastq_read_id(&records[1].header);
-                if id1 != id2 {
-                    bail!(
-                        "FASTQ mate ID mismatch at record {record_number}: {}, {}",
-                        String::from_utf8_lossy(id1),
-                        String::from_utf8_lossy(id2)
-                    );
-                }
-            } else if records.len() > 2 {
-                let first_id = canonical_fastq_read_id(&records[0].header);
-                if records
-                    .iter()
-                    .skip(1)
-                    .any(|r| canonical_fastq_read_id(&r.header) != first_id)
-                {
-                    let all_ids: Vec<String> = records
-                        .iter()
-                        .map(|r| {
-                            String::from_utf8_lossy(canonical_fastq_read_id(&r.header)).into_owned()
-                        })
-                        .collect();
-                    bail!(
-                        "FASTQ mate ID mismatch at record {record_number}: {}",
-                        all_ids.join(", ")
-                    );
-                }
-            }
+            };
 
             total += 1;
 
-            let mut final_bc = Vec::new();
-            let mut final_bc_q = Vec::new();
-            let mut final_umi = Vec::new();
-            let mut final_umi_q = Vec::new();
+            final_bc.clear();
+            final_bc_q.clear();
+            final_umi.clear();
+            final_umi_q.clear();
             let mut final_cdna1 = Vec::new();
             let mut final_cdna1_q = Vec::new();
             let mut final_cdna2 = Vec::new();
@@ -445,8 +478,8 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
             let mut layout_pe = false;
 
             for (i, rec) in records.iter().enumerate() {
-                let read_label = format!("R{}", i + 1);
-                add_q30(&mut q30_stats, &read_label, &rec.qual);
+                let mate_q30 = q30_counters.mate_mut(i);
+                add_q30_slot(&mut mate_q30.all, &rec.qual);
 
                 let mut ss3_no_pattern = false;
                 if let Some(Some(pat)) = spec.patterns.get(i) {
@@ -471,21 +504,9 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
                     .context("Missing base_definition for read mate")?;
                 let extracted = extract_seq(&rec.seq, &rec.qual, def, ss3_no_pattern);
 
-                add_q30(
-                    &mut q30_stats,
-                    &format!("{read_label}_BC"),
-                    &extracted.bc_qual,
-                );
-                add_q30(
-                    &mut q30_stats,
-                    &format!("{read_label}_UMI"),
-                    &extracted.umi_qual,
-                );
-                add_q30(
-                    &mut q30_stats,
-                    &format!("{read_label}_cDNA"),
-                    &extracted.cdna_qual,
-                );
+                add_q30_slot(&mut mate_q30.bc, &extracted.bc_qual);
+                add_q30_slot(&mut mate_q30.umi, &extracted.umi_qual);
+                add_q30_slot(&mut mate_q30.cdna, &extracted.cdna_qual);
 
                 final_bc.extend_from_slice(&extracted.bc_seq);
                 final_bc_q.extend_from_slice(&extracted.bc_qual);
@@ -508,8 +529,10 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
 
             if let Some(ref fixed) = group.fixed_bc {
                 if !fixed.is_empty() {
-                    final_bc = fixed.as_bytes().to_vec();
-                    final_bc_q = vec![b'I'; final_bc.len()];
+                    final_bc.clear();
+                    final_bc.extend_from_slice(fixed.as_bytes());
+                    final_bc_q.resize(final_bc.len(), b'I');
+                    final_bc_q.fill(b'I');
                 }
             }
 
@@ -520,7 +543,7 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
                 continue;
             }
 
-            *bc_stats.entry(final_bc.clone()).or_insert(0) += 1;
+            bc_stats_inc(&mut bc_stats, &final_bc);
 
             let raw_rid = records[0]
                 .header
@@ -541,10 +564,34 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
             };
 
             if !layout_pe {
-                write_bam_record(&mut writer, qname, 4, &final_cdna1, &final_cdna1_q, &tags)?;
+                write_bam_record(
+                    &mut writer,
+                    &mut bam_scratch,
+                    qname,
+                    4,
+                    &final_cdna1,
+                    &final_cdna1_q,
+                    &tags,
+                )?;
             } else {
-                write_bam_record(&mut writer, qname, 77, &final_cdna1, &final_cdna1_q, &tags)?;
-                write_bam_record(&mut writer, qname, 141, &final_cdna2, &final_cdna2_q, &tags)?;
+                write_bam_record(
+                    &mut writer,
+                    &mut bam_scratch,
+                    qname,
+                    77,
+                    &final_cdna1,
+                    &final_cdna1_q,
+                    &tags,
+                )?;
+                write_bam_record(
+                    &mut writer,
+                    &mut bam_scratch,
+                    qname,
+                    141,
+                    &final_cdna2,
+                    &final_cdna2_q,
+                    &tags,
+                )?;
             }
         }
     }
@@ -559,7 +606,7 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
         f.flush()?;
     }
 
-    rollup_q30_totals(&mut q30_stats);
+    let q30_stats = q30_counters.to_btree_map();
     {
         let mut f = BufWriter::new(File::create(&spec.out_q30_stats)?);
         writeln!(f, "metric\ttotal_bases\tq30_bases")?;
@@ -570,6 +617,79 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn read_mate_group_records(
+    readers: &mut [Box<dyn BufRead>],
+    labels: &[String],
+    record_number: usize,
+    plus_buf: &mut Vec<u8>,
+) -> Result<Option<Vec<FastqRecord>>> {
+    let mut records: Vec<Option<FastqRecord>> = Vec::with_capacity(readers.len());
+    for (reader, label) in readers.iter_mut().zip(labels.iter()) {
+        records.push(read_fastq_record(
+            reader.as_mut(),
+            label,
+            record_number,
+            plus_buf,
+        )?);
+    }
+
+    let any_some = records.iter().any(Option::is_some);
+    let all_some = records.iter().all(Option::is_some);
+    if !any_some {
+        return Ok(None);
+    }
+    if !all_some {
+        let ended: Vec<&str> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.is_none())
+            .map(|(i, _)| labels[i].as_str())
+            .collect();
+        let remaining: Vec<&str> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.is_some())
+            .map(|(i, _)| labels[i].as_str())
+            .collect();
+        bail!(
+            "FASTQ mate count mismatch at record {record_number}; ended: {}; still has data: {}",
+            ended.join(", "),
+            remaining.join(", ")
+        );
+    }
+
+    let records: Vec<FastqRecord> = records.into_iter().map(Option::unwrap).collect();
+    if records.len() == 2 {
+        let id1 = canonical_fastq_read_id(&records[0].header);
+        let id2 = canonical_fastq_read_id(&records[1].header);
+        if id1 != id2 {
+            bail!(
+                "FASTQ mate ID mismatch at record {record_number}: {}, {}",
+                String::from_utf8_lossy(id1),
+                String::from_utf8_lossy(id2)
+            );
+        }
+    } else if records.len() > 2 {
+        let first_id = canonical_fastq_read_id(&records[0].header);
+        if records
+            .iter()
+            .skip(1)
+            .any(|r| canonical_fastq_read_id(&r.header) != first_id)
+        {
+            let all_ids: Vec<String> = records
+                .iter()
+                .map(|r| String::from_utf8_lossy(canonical_fastq_read_id(&r.header)).into_owned())
+                .collect();
+            bail!(
+                "FASTQ mate ID mismatch at record {record_number}: {}",
+                all_ids.join(", ")
+            );
+        }
+    }
+
+    Ok(Some(records))
 }
 
 struct PreparedBamPair {
@@ -586,8 +706,8 @@ struct PreparedBamPair {
 }
 
 struct BatchOutput {
-    bc_stats: HashMap<Vec<u8>, u64>,
-    q30_stats: BTreeMap<String, (u64, u64)>,
+    bc_stats: FxHashMap<Vec<u8>, u64>,
+    q30_counters: Q30Counters,
     records: Vec<PreparedBamPair>,
 }
 
@@ -598,15 +718,20 @@ fn process_batch(
     bc_filter: [usize; 2],
     umi_filter: [usize; 2],
 ) -> Result<BatchOutput> {
-    let mut bc_stats: HashMap<Vec<u8>, u64> = HashMap::new();
-    let mut q30_stats: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut bc_stats: FxHashMap<Vec<u8>, u64> = FxHashMap::default();
+    let mut q30_counters = Q30Counters::default();
     let mut prepared = Vec::with_capacity(batch.len());
 
+    let mut final_bc = Vec::new();
+    let mut final_bc_q = Vec::new();
+    let mut final_umi = Vec::new();
+    let mut final_umi_q = Vec::new();
+
     for (records, fixed_bc) in batch {
-        let mut final_bc = Vec::new();
-        let mut final_bc_q = Vec::new();
-        let mut final_umi = Vec::new();
-        let mut final_umi_q = Vec::new();
+        final_bc.clear();
+        final_bc_q.clear();
+        final_umi.clear();
+        final_umi_q.clear();
         let mut final_cdna1 = Vec::new();
         let mut final_cdna1_q = Vec::new();
         let mut final_cdna2 = Vec::new();
@@ -615,8 +740,8 @@ fn process_batch(
         let mut layout_pe = false;
 
         for (i, rec) in records.iter().enumerate() {
-            let read_label = format!("R{}", i + 1);
-            add_q30(&mut q30_stats, &read_label, &rec.qual);
+            let mate_q30 = q30_counters.mate_mut(i);
+            add_q30_slot(&mut mate_q30.all, &rec.qual);
 
             let mut ss3_no_pattern = false;
             if let Some(Some(pat)) = patterns.get(i) {
@@ -640,21 +765,9 @@ fn process_batch(
                 .context("Missing base_definition for read mate")?;
             let extracted = extract_seq(&rec.seq, &rec.qual, def, ss3_no_pattern);
 
-            add_q30(
-                &mut q30_stats,
-                &format!("{read_label}_BC"),
-                &extracted.bc_qual,
-            );
-            add_q30(
-                &mut q30_stats,
-                &format!("{read_label}_UMI"),
-                &extracted.umi_qual,
-            );
-            add_q30(
-                &mut q30_stats,
-                &format!("{read_label}_cDNA"),
-                &extracted.cdna_qual,
-            );
+            add_q30_slot(&mut mate_q30.bc, &extracted.bc_qual);
+            add_q30_slot(&mut mate_q30.umi, &extracted.umi_qual);
+            add_q30_slot(&mut mate_q30.cdna, &extracted.cdna_qual);
 
             final_bc.extend_from_slice(&extracted.bc_seq);
             final_bc_q.extend_from_slice(&extracted.bc_qual);
@@ -676,8 +789,10 @@ fn process_batch(
         }
         if let Some(fixed) = fixed_bc {
             if !fixed.is_empty() {
-                final_bc = fixed.as_bytes().to_vec();
-                final_bc_q = vec![b'I'; final_bc.len()];
+                final_bc.clear();
+                final_bc.extend_from_slice(fixed.as_bytes());
+                final_bc_q.resize(final_bc.len(), b'I');
+                final_bc_q.fill(b'I');
             }
         }
         if !check_qual(&final_bc_q, bc_filter[0], bc_filter[1])
@@ -686,7 +801,7 @@ fn process_batch(
             continue;
         }
 
-        *bc_stats.entry(final_bc.clone()).or_insert(0) += 1;
+        bc_stats_inc(&mut bc_stats, &final_bc);
 
         let raw_rid = records[0]
             .header
@@ -711,7 +826,7 @@ fn process_batch(
 
     Ok(BatchOutput {
         bc_stats,
-        q30_stats,
+        q30_counters,
         records: prepared,
     })
 }
@@ -769,195 +884,208 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
         .build()
         .context("Failed to create rayon thread pool")?;
 
-    let mut bc_stats: HashMap<Vec<u8>, u64> = HashMap::new();
-    let mut q30_stats: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    let mut total: usize = 0;
-    let mut shard_idx: usize = 0;
+    let mut bc_stats: FxHashMap<Vec<u8>, u64> = FxHashMap::default();
+    let mut q30_counters = Q30Counters::default();
 
     const SUB_BATCH_SIZE: usize = 4096;
     let super_batch_cap = SUB_BATCH_SIZE * threads;
-    let mut super_batch: Vec<(Vec<FastqRecord>, Option<String>)> =
-        Vec::with_capacity(super_batch_cap);
 
-    let flush_super_batch = |batch: &mut Vec<(Vec<FastqRecord>, Option<String>)>,
-                             writers: &mut [Writer],
-                             bc_stats: &mut HashMap<Vec<u8>, u64>,
-                             q30_stats: &mut BTreeMap<String, (u64, u64)>,
-                             shard_idx: &mut usize|
-     -> Result<()> {
-        if batch.is_empty() {
-            return Ok(());
+    type SuperBatch = Vec<(Vec<FastqRecord>, Option<String>)>;
+
+    let mut pipeline_res: Result<()> = Ok(());
+    std::thread::scope(|scope| {
+        let (reader_tx, reader_rx) = mpsc::sync_channel::<Result<SuperBatch>>(2);
+        let mut shard_txs = Vec::with_capacity(writers.len());
+        let mut writer_handles = Vec::with_capacity(writers.len());
+
+        for mut writer in writers {
+            let (tx, rx) = mpsc::sync_channel::<Vec<PreparedBamPair>>(2);
+            shard_txs.push(tx);
+            let handle = scope.spawn(move || -> Result<()> {
+                let mut scratch = BamWriteScratch::default();
+                while let Ok(records) = rx.recv() {
+                    for item in records {
+                        let tags = BarcodeTags {
+                            bc: &item.bc,
+                            umi: &item.umi,
+                            bc_q: &item.bc_q,
+                            umi_q: &item.umi_q,
+                        };
+                        if !item.layout_pe {
+                            write_bam_record(
+                                &mut writer,
+                                &mut scratch,
+                                &item.qname,
+                                4,
+                                &item.cdna1,
+                                &item.cdna1_q,
+                                &tags,
+                            )?;
+                        } else {
+                            write_bam_record(
+                                &mut writer,
+                                &mut scratch,
+                                &item.qname,
+                                77,
+                                &item.cdna1,
+                                &item.cdna1_q,
+                                &tags,
+                            )?;
+                            write_bam_record(
+                                &mut writer,
+                                &mut scratch,
+                                &item.qname,
+                                141,
+                                &item.cdna2,
+                                &item.cdna2_q,
+                                &tags,
+                            )?;
+                        }
+                    }
+                }
+                drop(writer);
+                Ok(())
+            });
+            writer_handles.push(handle);
         }
-        let outputs: Vec<BatchOutput> = pool.install(|| {
-            batch
-                .par_chunks(SUB_BATCH_SIZE)
-                .map(|sub| {
-                    process_batch(
-                        sub,
-                        &spec.base_definitions,
-                        &spec.patterns,
-                        spec.bc_filter,
-                        spec.umi_filter,
-                    )
-                })
-                .collect::<Result<Vec<BatchOutput>>>()
-        })?;
-        batch.clear();
 
-        for out in outputs {
-            for (bc, cnt) in out.bc_stats {
-                *bc_stats.entry(bc).or_insert(0) += cnt;
+        let groups = &spec.groups;
+        let read_limit = spec.read_limit;
+        let reader_handle = scope.spawn(move || {
+            let mut total: usize = 0;
+            let mut plus_buf = Vec::with_capacity(256);
+            let mut batch: SuperBatch = Vec::with_capacity(super_batch_cap);
+
+            let read_res: Result<()> = (|| {
+                'groups: for group in groups {
+                    if read_limit > 0 && total >= read_limit {
+                        break;
+                    }
+                    if group.files.is_empty() {
+                        continue;
+                    }
+
+                    let mut readers: Vec<Box<dyn BufRead>> = Vec::with_capacity(group.files.len());
+                    let mut labels: Vec<String> = Vec::with_capacity(group.files.len());
+                    for path in &group.files {
+                        readers.push(open_fastq_reader(path)?);
+                        labels.push(path.display().to_string());
+                    }
+
+                    let mut record_number = 0usize;
+                    loop {
+                        if read_limit > 0 && total >= read_limit {
+                            break 'groups;
+                        }
+                        record_number += 1;
+                        let Some(records) = read_mate_group_records(
+                            &mut readers,
+                            &labels,
+                            record_number,
+                            &mut plus_buf,
+                        )?
+                        else {
+                            break;
+                        };
+
+                        total += 1;
+                        batch.push((records, group.fixed_bc.clone()));
+                        if batch.len() >= super_batch_cap {
+                            let full =
+                                std::mem::replace(&mut batch, Vec::with_capacity(super_batch_cap));
+                            if reader_tx.send(Ok(full)).is_err() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                if !batch.is_empty() {
+                    let _ = reader_tx.send(Ok(batch));
+                }
+                Ok(())
+            })();
+
+            if let Err(err) = read_res {
+                let _ = reader_tx.send(Err(err));
             }
-            for (metric, (m_tot, m_q30)) in out.q30_stats {
-                let entry = q30_stats.entry(metric).or_insert((0, 0));
-                entry.0 += m_tot;
-                entry.1 += m_q30;
-            }
-            let target_writer = &mut writers[*shard_idx % writers.len()];
-            *shard_idx += 1;
-            for item in out.records {
-                let tags = BarcodeTags {
-                    bc: &item.bc,
-                    umi: &item.umi,
-                    bc_q: &item.bc_q,
-                    umi_q: &item.umi_q,
-                };
-                if !item.layout_pe {
-                    write_bam_record(
-                        target_writer,
-                        &item.qname,
-                        4,
-                        &item.cdna1,
-                        &item.cdna1_q,
-                        &tags,
-                    )?;
-                } else {
-                    write_bam_record(
-                        target_writer,
-                        &item.qname,
-                        77,
-                        &item.cdna1,
-                        &item.cdna1_q,
-                        &tags,
-                    )?;
-                    write_bam_record(
-                        target_writer,
-                        &item.qname,
-                        141,
-                        &item.cdna2,
-                        &item.cdna2_q,
-                        &tags,
-                    )?;
+        });
+
+        let mut shard_idx: usize = 0;
+        for msg in reader_rx {
+            let batch = match msg {
+                Ok(b) => b,
+                Err(err) => {
+                    pipeline_res = Err(err);
+                    break;
+                }
+            };
+            let outputs = match pool.install(|| {
+                batch
+                    .par_chunks(SUB_BATCH_SIZE)
+                    .map(|sub| {
+                        process_batch(
+                            sub,
+                            &spec.base_definitions,
+                            &spec.patterns,
+                            spec.bc_filter,
+                            spec.umi_filter,
+                        )
+                    })
+                    .collect::<Result<Vec<BatchOutput>>>()
+            }) {
+                Ok(o) => o,
+                Err(err) => {
+                    pipeline_res = Err(err);
+                    break;
+                }
+            };
+
+            for out in outputs {
+                for (bc, cnt) in out.bc_stats {
+                    if let Some(c) = bc_stats.get_mut(bc.as_slice()) {
+                        *c += cnt;
+                    } else {
+                        bc_stats.insert(bc, cnt);
+                    }
+                }
+                q30_counters.merge(&out.q30_counters);
+                if !out.records.is_empty() {
+                    let tx = &shard_txs[shard_idx % shard_txs.len()];
+                    shard_idx += 1;
+                    if tx.send(out.records).is_err() {
+                        pipeline_res = Err(anyhow::anyhow!(
+                            "fqfilter-stream writer thread terminated unexpectedly"
+                        ));
+                        break;
+                    }
                 }
             }
-        }
-        Ok(())
-    };
-
-    'groups: for group in &spec.groups {
-        if spec.read_limit > 0 && total >= spec.read_limit {
-            break;
-        }
-        if group.files.is_empty() {
-            continue;
-        }
-
-        let mut readers: Vec<Box<dyn BufRead>> = Vec::with_capacity(group.files.len());
-        let mut labels: Vec<String> = Vec::with_capacity(group.files.len());
-        for path in &group.files {
-            readers.push(open_fastq_reader(path)?);
-            labels.push(path.display().to_string());
-        }
-
-        let mut record_number = 0usize;
-        loop {
-            if spec.read_limit > 0 && total >= spec.read_limit {
-                break 'groups;
-            }
-            record_number += 1;
-            let mut records: Vec<Option<FastqRecord>> = Vec::with_capacity(readers.len());
-            for (reader, label) in readers.iter_mut().zip(labels.iter()) {
-                records.push(read_fastq_record(reader.as_mut(), label, record_number)?);
-            }
-
-            let any_some = records.iter().any(Option::is_some);
-            let all_some = records.iter().all(Option::is_some);
-            if !any_some {
+            if pipeline_res.is_err() {
                 break;
             }
-            if !all_some {
-                let ended: Vec<&str> = records
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.is_none())
-                    .map(|(i, _)| labels[i].as_str())
-                    .collect();
-                let remaining: Vec<&str> = records
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.is_some())
-                    .map(|(i, _)| labels[i].as_str())
-                    .collect();
-                bail!(
-                    "FASTQ mate count mismatch at record {record_number}; ended: {}; still has data: {}",
-                    ended.join(", "),
-                    remaining.join(", ")
-                );
-            }
+        }
 
-            let records: Vec<FastqRecord> = records.into_iter().map(Option::unwrap).collect();
-            if records.len() == 2 {
-                let id1 = canonical_fastq_read_id(&records[0].header);
-                let id2 = canonical_fastq_read_id(&records[1].header);
-                if id1 != id2 {
-                    bail!(
-                        "FASTQ mate ID mismatch at record {record_number}: {}, {}",
-                        String::from_utf8_lossy(id1),
-                        String::from_utf8_lossy(id2)
-                    );
+        drop(shard_txs);
+        let _ = reader_handle.join();
+        for h in writer_handles {
+            match h.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    if pipeline_res.is_ok() {
+                        pipeline_res = Err(err);
+                    }
                 }
-            } else if records.len() > 2 {
-                let first_id = canonical_fastq_read_id(&records[0].header);
-                if records
-                    .iter()
-                    .skip(1)
-                    .any(|r| canonical_fastq_read_id(&r.header) != first_id)
-                {
-                    let all_ids: Vec<String> = records
-                        .iter()
-                        .map(|r| {
-                            String::from_utf8_lossy(canonical_fastq_read_id(&r.header)).into_owned()
-                        })
-                        .collect();
-                    bail!(
-                        "FASTQ mate ID mismatch at record {record_number}: {}",
-                        all_ids.join(", ")
-                    );
+                Err(_) => {
+                    if pipeline_res.is_ok() {
+                        pipeline_res =
+                            Err(anyhow::anyhow!("fqfilter-stream writer thread panicked"));
+                    }
                 }
-            }
-
-            total += 1;
-            super_batch.push((records, group.fixed_bc.clone()));
-            if super_batch.len() >= super_batch_cap {
-                flush_super_batch(
-                    &mut super_batch,
-                    &mut writers,
-                    &mut bc_stats,
-                    &mut q30_stats,
-                    &mut shard_idx,
-                )?;
             }
         }
-    }
+    });
 
-    flush_super_batch(
-        &mut super_batch,
-        &mut writers,
-        &mut bc_stats,
-        &mut q30_stats,
-        &mut shard_idx,
-    )?;
-    drop(writers);
+    pipeline_res?;
 
     {
         let mut f = BufWriter::new(File::create(&spec.out_bc_stats)?);
@@ -967,7 +1095,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
         f.flush()?;
     }
 
-    rollup_q30_totals(&mut q30_stats);
+    let q30_stats = q30_counters.to_btree_map();
     {
         let mut f = BufWriter::new(File::create(&spec.out_q30_stats)?);
         writeln!(f, "metric\ttotal_bases\tq30_bases")?;
@@ -1085,6 +1213,84 @@ mod tests {
 
         let err = run(FqfilterArgs { spec: spec_path }).unwrap_err();
         assert!(err.to_string().contains("FASTQ mate ID mismatch"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_fqfilter_stream_parallel_shards_matches_serial() {
+        let dir = temp_dir("stream_shards");
+        let r1 = dir.join("r1.fq");
+        let r2 = dir.join("r2.fq");
+        let serial_bam = dir.join("serial.bam");
+        let serial_bc = dir.join("serial_bc.txt");
+        let serial_q30 = dir.join("serial_q30.txt");
+        let serial_spec = dir.join("serial_spec.json");
+
+        let shard1 = dir.join("shard1.bam");
+        let shard2 = dir.join("shard2.bam");
+        let stream_bc = dir.join("stream_bc.txt");
+        let stream_q30 = dir.join("stream_q30.txt");
+        let stream_spec = dir.join("stream_spec.json");
+
+        let mut r1_buf = String::new();
+        let mut r2_buf = String::new();
+        for idx in 0..20 {
+            let bc = if idx % 2 == 0 { "AAAA" } else { "CCCC" };
+            r1_buf.push_str(&format!(
+                "@r{idx}/1\nATTGCGCAATGACGTCCCCC\n+\nIIIIIIIIIIIIIIIIIIII\n"
+            ));
+            r2_buf.push_str(&format!("@r{idx}/2\nTTTTT{bc}\n+\nIIIIIIIII\n"));
+        }
+        fs::write(&r1, r1_buf).unwrap();
+        fs::write(&r2, r2_buf).unwrap();
+
+        let s_spec = serde_json::json!({
+            "groups": [{"files": [r1, r2], "fixed_bc": null}],
+            "base_definitions": [
+                {"UMI": [[11, 15]], "cDNA": [[15, 20]]},
+                {"cDNA": [[0, 5]], "BC": [[5, 9]]}
+            ],
+            "patterns": [{"seq": "ATTGCGCAATG", "max_mm": 1}, null],
+            "bc_filter": [4, 5],
+            "umi_filter": [3, 5],
+            "out_bam": serial_bam,
+            "out_bc_stats": serial_bc,
+            "out_q30_stats": serial_q30
+        });
+        fs::write(&serial_spec, serde_json::to_string(&s_spec).unwrap()).unwrap();
+        run(FqfilterArgs { spec: serial_spec }).unwrap();
+
+        let st_spec = serde_json::json!({
+            "groups": [{"files": [r1, r2], "fixed_bc": null}],
+            "base_definitions": [
+                {"UMI": [[11, 15]], "cDNA": [[15, 20]]},
+                {"cDNA": [[0, 5]], "BC": [[5, 9]]}
+            ],
+            "patterns": [{"seq": "ATTGCGCAATG", "max_mm": 1}, null],
+            "bc_filter": [4, 5],
+            "umi_filter": [3, 5],
+            "out_bams": [shard1, shard2],
+            "out_bc_stats": stream_bc,
+            "out_q30_stats": stream_q30,
+            "threads": 2
+        });
+        fs::write(&stream_spec, serde_json::to_string(&st_spec).unwrap()).unwrap();
+        run_stream(FqfilterStreamArgs { spec: stream_spec }).unwrap();
+
+        let mut total_stream_recs = 0usize;
+        for shard in [&shard1, &shard2] {
+            let mut rdr = Reader::from_path(shard).unwrap();
+            total_stream_recs += rdr.records().count();
+        }
+        assert_eq!(total_stream_recs, 40);
+        assert_eq!(
+            fs::read_to_string(&stream_q30).unwrap(),
+            fs::read_to_string(&serial_q30).unwrap()
+        );
+        let stream_bc_text = fs::read_to_string(&stream_bc).unwrap();
+        assert!(stream_bc_text.contains("AAAA\t10"));
+        assert!(stream_bc_text.contains("CCCC\t10"));
 
         let _ = fs::remove_dir_all(&dir);
     }

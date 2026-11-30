@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use clap::Args;
 use flate2::read::GzDecoder;
 use rust_htslib::bam::record::{Aux, Cigar};
 use rust_htslib::bam::{CompressionLevel, Header, Read as BamRead, Reader, Record, Writer};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 const GENEBODY_BIN_SIZE: i64 = 100_000;
@@ -76,7 +77,7 @@ struct GeneModel {
 #[derive(Debug, Default)]
 struct GeneBodyModels {
     models: Vec<GeneModel>,
-    index: HashMap<(String, i64), Vec<usize>>,
+    index: FxHashMap<(String, i64), Vec<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -173,15 +174,15 @@ fn build_bin_bounds(length: i64) -> [(i64, i64); 100] {
 fn load_gtf_data(
     gtf_path: &Path,
     collect_coverage: bool,
-) -> Result<(HashMap<String, String>, GeneBodyModels)> {
-    let mut gene_map: HashMap<String, String> = HashMap::new();
+) -> Result<(FxHashMap<String, String>, GeneBodyModels)> {
+    let mut gene_map: FxHashMap<String, String> = FxHashMap::default();
     #[derive(Default)]
     struct TxRaw {
         chrom: String,
         strand: String,
         exons: Vec<(i64, i64)>,
     }
-    let mut transcripts: HashMap<String, HashMap<String, TxRaw>> = HashMap::new();
+    let mut transcripts: FxHashMap<String, FxHashMap<String, TxRaw>> = FxHashMap::default();
 
     let reader = open_text_reader(gtf_path)?;
     for line_res in reader.lines() {
@@ -328,8 +329,8 @@ fn load_gtf_data(
 
 fn load_saf_interval_index(
     saf_path: &Path,
-) -> Result<HashMap<(String, String, i64), Vec<IntronEntry>>> {
-    let mut index: HashMap<(String, String, i64), Vec<IntronEntry>> = HashMap::new();
+) -> Result<FxHashMap<(String, String, i64), Vec<IntronEntry>>> {
+    let mut index: FxHashMap<(String, String, i64), Vec<IntronEntry>> = FxHashMap::default();
     if !saf_path.exists() {
         return Ok(index);
     }
@@ -410,11 +411,11 @@ fn is_pair_representative(record: &Record) -> bool {
     record.is_first_in_template()
 }
 
-fn alignment_blocks_0based(record: &Record) -> Vec<(i64, i64)> {
-    let mut blocks = Vec::new();
+fn fill_alignment_blocks_0based(record: &Record, blocks: &mut Vec<(i64, i64)>) {
+    blocks.clear();
     let mut curr = record.pos();
     if curr < 0 {
-        return blocks;
+        return;
     }
     for op in record.cigar().iter() {
         match *op {
@@ -431,79 +432,79 @@ fn alignment_blocks_0based(record: &Record) -> Vec<(i64, i64)> {
             Cigar::Ins(_) | Cigar::SoftClip(_) | Cigar::HardClip(_) | Cigar::Pad(_) => {}
         }
     }
-    blocks
 }
 
-fn candidate_intron_strands(strand_mode: i32, is_reverse: bool) -> &'static [&'static str] {
+type IntronChromBins = [FxHashMap<i64, Vec<IntronEntry>>; 3];
+
+fn strand_slot(strand: &str) -> usize {
+    match strand {
+        "+" => 0,
+        "-" => 1,
+        _ => 2,
+    }
+}
+
+fn candidate_intron_strand_slots(strand_mode: i32, is_reverse: bool) -> &'static [usize] {
     match strand_mode {
         1 => {
             if is_reverse {
-                &["-"]
+                &[1]
             } else {
-                &["+"]
+                &[0]
             }
         }
         2 => {
             if is_reverse {
-                &["+"]
+                &[0]
             } else {
-                &["-"]
+                &[1]
             }
         }
-        _ => &["+", "-", "."],
+        _ => &[0, 1, 2],
     }
 }
 
-fn best_intron_assignment(
-    chrom: &str,
+fn best_intron_assignment_from_bins(
+    chrom_bins: &IntronChromBins,
     blocks: &[(i64, i64)],
     strand_mode: i32,
     is_reverse: bool,
-    intron_index: &HashMap<(String, String, i64), Vec<IntronEntry>>,
 ) -> (Option<String>, &'static str) {
-    if blocks.is_empty() || intron_index.is_empty() {
+    if blocks.is_empty() {
         return (None, "Intergenic");
     }
 
-    let mut overlaps: HashMap<String, i64> = HashMap::new();
-    let strands = candidate_intron_strands(strand_mode, is_reverse);
+    let mut overlaps: FxHashMap<&str, i64> = FxHashMap::default();
+    let slots = candidate_intron_strand_slots(strand_mode, is_reverse);
 
     if blocks.len() == 1 {
         let (block_start, block_end) = blocks[0];
         let first_bin = block_start.div_euclid(INTRON_BIN_SIZE);
         let last_bin = (block_end - 1).div_euclid(INTRON_BIN_SIZE);
         if first_bin == last_bin {
-            for &strand_name in strands {
-                if let Some(entries) =
-                    intron_index.get(&(chrom.to_string(), strand_name.to_string(), first_bin))
-                {
+            for &slot in slots {
+                if let Some(entries) = chrom_bins[slot].get(&first_bin) {
                     for entry in entries {
                         let ov = block_end.min(entry.end) - block_start.max(entry.start);
                         if ov > 0 {
-                            *overlaps.entry(entry.gene_id.clone()).or_insert(0) += ov;
+                            *overlaps.entry(entry.gene_id.as_str()).or_insert(0) += ov;
                         }
                     }
                 }
             }
         } else {
-            let mut seen: HashSet<(&str, i64, i64, &str)> = HashSet::new();
-            for &strand_name in strands {
+            let mut seen: FxHashSet<(usize, i64, i64, &str)> = FxHashSet::default();
+            for &slot in slots {
                 for bin_id in first_bin..=last_bin {
-                    if let Some(entries) =
-                        intron_index.get(&(chrom.to_string(), strand_name.to_string(), bin_id))
-                    {
+                    if let Some(entries) = chrom_bins[slot].get(&bin_id) {
                         for entry in entries {
-                            if !seen.insert((
-                                strand_name,
-                                entry.start,
-                                entry.end,
-                                entry.gene_id.as_str(),
-                            )) {
+                            if !seen.insert((slot, entry.start, entry.end, entry.gene_id.as_str()))
+                            {
                                 continue;
                             }
                             let ov = block_end.min(entry.end) - block_start.max(entry.start);
                             if ov > 0 {
-                                *overlaps.entry(entry.gene_id.clone()).or_insert(0) += ov;
+                                *overlaps.entry(entry.gene_id.as_str()).or_insert(0) += ov;
                             }
                         }
                     }
@@ -511,18 +512,16 @@ fn best_intron_assignment(
             }
         }
     } else {
-        let mut seen: HashSet<(&str, i64, i64, &str, i64, i64)> = HashSet::new();
-        for &strand_name in strands {
+        let mut seen: FxHashSet<(usize, i64, i64, &str, i64, i64)> = FxHashSet::default();
+        for &slot in slots {
             for &(block_start, block_end) in blocks {
                 let first_bin = block_start.div_euclid(INTRON_BIN_SIZE);
                 let last_bin = (block_end - 1).div_euclid(INTRON_BIN_SIZE);
                 for bin_id in first_bin..=last_bin {
-                    if let Some(entries) =
-                        intron_index.get(&(chrom.to_string(), strand_name.to_string(), bin_id))
-                    {
+                    if let Some(entries) = chrom_bins[slot].get(&bin_id) {
                         for entry in entries {
                             if !seen.insert((
-                                strand_name,
+                                slot,
                                 entry.start,
                                 entry.end,
                                 entry.gene_id.as_str(),
@@ -533,7 +532,7 @@ fn best_intron_assignment(
                             }
                             let ov = block_end.min(entry.end) - block_start.max(entry.start);
                             if ov > 0 {
-                                *overlaps.entry(entry.gene_id.clone()).or_insert(0) += ov;
+                                *overlaps.entry(entry.gene_id.as_str()).or_insert(0) += ov;
                             }
                         }
                     }
@@ -546,16 +545,36 @@ fn best_intron_assignment(
         return (None, "Intergenic");
     }
     if overlaps.len() == 1 {
-        let gene = overlaps.into_keys().next();
+        let gene = overlaps.into_keys().next().map(str::to_string);
         return (gene, "Intron");
     }
 
-    let mut ranked: Vec<(String, i64)> = overlaps.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut ranked: Vec<(&str, i64)> = overlaps.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     if ranked[0].1 == ranked[1].1 {
         return (None, "Ambiguity");
     }
-    (Some(ranked.swap_remove(0).0), "Intron")
+    (Some(ranked[0].0.to_string()), "Intron")
+}
+
+#[cfg(test)]
+fn best_intron_assignment(
+    chrom: &str,
+    blocks: &[(i64, i64)],
+    strand_mode: i32,
+    is_reverse: bool,
+    intron_index: &FxHashMap<(String, String, i64), Vec<IntronEntry>>,
+) -> (Option<String>, &'static str) {
+    if blocks.is_empty() || intron_index.is_empty() {
+        return (None, "Intergenic");
+    }
+    let mut bins: IntronChromBins = Default::default();
+    for ((c, s, bin_id), entries) in intron_index {
+        if c == chrom {
+            bins[strand_slot(s)].insert(*bin_id, entries.clone());
+        }
+    }
+    best_intron_assignment_from_bins(&bins, blocks, strand_mode, is_reverse)
 }
 
 fn should_sample_for_coverage(qname: &[u8], cov_prefix: &[u8], sample_fraction: f64) -> bool {
@@ -620,21 +639,21 @@ fn project_blocks_to_gene_body(model: &GeneModel, blocks: &[(i64, i64)]) -> (i64
     (total_overlap, increments)
 }
 
-fn update_coverage(
-    chrom: &str,
+fn update_coverage_from_bins(
+    chrom_bins: &FxHashMap<i64, Vec<usize>>,
     blocks_1based: &[(i64, i64)],
-    models: &GeneBodyModels,
+    models: &[GeneModel],
     cov_arr: &mut [f64; 100],
 ) -> bool {
-    if blocks_1based.is_empty() || models.models.is_empty() {
+    if blocks_1based.is_empty() || models.is_empty() {
         return false;
     }
-    let mut candidate_indices: HashSet<usize> = HashSet::new();
+    let mut candidate_indices: FxHashSet<usize> = FxHashSet::default();
     for &(block_start, block_end) in blocks_1based {
         let first_bin = block_start.div_euclid(GENEBODY_BIN_SIZE);
         let last_bin = (block_end - 1).div_euclid(GENEBODY_BIN_SIZE);
         for bin_id in first_bin..=last_bin {
-            if let Some(ids) = models.index.get(&(chrom.to_string(), bin_id)) {
+            if let Some(ids) = chrom_bins.get(&bin_id) {
                 candidate_indices.extend(ids.iter().copied());
             }
         }
@@ -645,7 +664,7 @@ fn update_coverage(
 
     let mut ranked: Vec<(i64, &str, [f64; 100])> = Vec::new();
     for idx in candidate_indices {
-        let model = &models.models[idx];
+        let model = &models[idx];
         let (overlap, increments) = project_blocks_to_gene_body(model, blocks_1based);
         if overlap > 0 {
             ranked.push((overlap, model.gene_id.as_str(), increments));
@@ -711,24 +730,29 @@ fn choose_assignment_from_xt(
     (None, None, None)
 }
 
-fn aux_string(record: &Record, tag: &[u8; 2]) -> Option<String> {
+fn aux_str<'a>(record: &'a Record, tag: &[u8; 2]) -> Option<&'a str> {
     match record.aux(tag) {
-        Ok(Aux::String(val)) => Some(val.to_string()),
+        Ok(Aux::String(val)) => Some(val),
         _ => None,
     }
+}
+
+#[cfg(test)]
+fn aux_string(record: &Record, tag: &[u8; 2]) -> Option<String> {
+    aux_str(record, tag).map(str::to_string)
 }
 
 pub fn run(args: FcPostprocessArgs) -> Result<()> {
     let (gene_map, gene_models) = if let Some(ref gtf_path) = args.gtf {
         load_gtf_data(gtf_path, args.collect_coverage)?
     } else {
-        (HashMap::new(), GeneBodyModels::default())
+        (FxHashMap::default(), GeneBodyModels::default())
     };
 
     let intron_index = if let Some(ref saf_path) = args.intron_saf {
         load_saf_interval_index(saf_path)?
     } else {
-        HashMap::new()
+        FxHashMap::default()
     };
 
     let mut reader = Reader::from_path(&args.input)
@@ -741,6 +765,30 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
     let target_names: Vec<String> = (0..header_view.target_count())
         .map(|tid| String::from_utf8_lossy(header_view.tid2name(tid)).into_owned())
         .collect();
+    let tid_by_name: FxHashMap<&str, usize> = target_names
+        .iter()
+        .enumerate()
+        .map(|(tid, name)| (name.as_str(), tid))
+        .collect();
+
+    let mut intron_by_tid: Vec<Option<IntronChromBins>> =
+        (0..target_names.len()).map(|_| None).collect();
+    for ((chrom, strand, bin_id), entries) in intron_index {
+        if let Some(&tid) = tid_by_name.get(chrom.as_str()) {
+            let slot = strand_slot(&strand);
+            let bins = intron_by_tid[tid].get_or_insert_with(Default::default);
+            bins[slot].insert(bin_id, entries);
+        }
+    }
+
+    let mut cov_by_tid: Vec<Option<FxHashMap<i64, Vec<usize>>>> =
+        (0..target_names.len()).map(|_| None).collect();
+    for ((chrom, bin_id), ids) in gene_models.index {
+        if let Some(&tid) = tid_by_name.get(chrom.as_str()) {
+            let bins = cov_by_tid[tid].get_or_insert_with(FxHashMap::default);
+            bins.insert(bin_id, ids);
+        }
+    }
 
     let mut writer = Writer::from_path(&args.output, &header, rust_htslib::bam::Format::Bam)
         .with_context(|| format!("Failed to open output BAM {}", args.output.display()))?;
@@ -748,16 +796,22 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
     let _ = writer.set_compression_level(CompressionLevel::Level(1));
 
     let cov_prefix = format!("{}|{}|", args.coverage_sample_seed, args.source_label);
-    let mut read_stats: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    let mut read_stats_fast: FxHashMap<String, FxHashMap<&'static str, u64>> = FxHashMap::default();
     let mut cov_arr = [0.0f64; 100];
     let mut cov_count: u64 = 0;
+    let mut blocks_buf: Vec<(i64, i64)> = Vec::with_capacity(16);
 
     let mut record = Record::new();
     while let Some(res) = reader.read(&mut record) {
         res.context("Error reading BAM record")?;
 
+        blocks_buf.clear();
+        let mut blocks_parsed = false;
+
         let (gene_id, re_tag, assigned_category) = choose_assignment_from_xt(&record);
-        let mut final_gene_id = gene_id.clone().or_else(|| aux_string(&record, b"GX"));
+        let mut final_gene_id = gene_id
+            .clone()
+            .or_else(|| aux_str(&record, b"GX").map(str::to_string));
         let category: &'static str;
 
         if let (Some(gid), Some(re), Some(cat)) = (gene_id, re_tag, assigned_category) {
@@ -765,25 +819,25 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
             set_string_tag(&mut record, b"RE", re)?;
             category = cat;
         } else {
-            let xs_val = aux_string(&record, b"XS");
-            let status = match xs_val.as_deref() {
-                Some(v) if v.contains("Unassigned_") => v.replace("Unassigned_", ""),
-                _ => "Unassigned".to_string(),
-            };
+            let xs_val = aux_str(&record, b"XS");
+            let status_suffix = xs_val.and_then(|v| v.strip_prefix("Unassigned_"));
 
-            if status == "NoFeatures" || status == "Ambiguity" {
-                let (intron_gene, intron_cat) = if !intron_index.is_empty() && !record.is_unmapped()
-                {
+            if matches!(status_suffix, Some("NoFeatures") | Some("Ambiguity")) {
+                let (intron_gene, intron_cat) = if !record.is_unmapped() {
                     let tid = record.tid();
-                    if tid >= 0 && (tid as usize) < target_names.len() {
-                        let blocks = alignment_blocks_0based(&record);
-                        best_intron_assignment(
-                            &target_names[tid as usize],
-                            &blocks,
-                            args.strand_mode,
-                            record.is_reverse(),
-                            &intron_index,
-                        )
+                    if tid >= 0 {
+                        if let Some(Some(chrom_bins)) = intron_by_tid.get(tid as usize) {
+                            fill_alignment_blocks_0based(&record, &mut blocks_buf);
+                            blocks_parsed = true;
+                            best_intron_assignment_from_bins(
+                                chrom_bins,
+                                &blocks_buf,
+                                args.strand_mode,
+                                record.is_reverse(),
+                            )
+                        } else {
+                            (None, "Intergenic")
+                        }
                     } else {
                         (None, "Intergenic")
                     }
@@ -796,7 +850,7 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
                     set_string_tag(&mut record, b"RE", "N")?;
                     final_gene_id = Some(igene);
                     category = "Intron";
-                } else if intron_cat == "Ambiguity" || status == "Ambiguity" {
+                } else if intron_cat == "Ambiguity" || status_suffix == Some("Ambiguity") {
                     category = "Ambiguity";
                 } else {
                     set_string_tag(&mut record, b"RE", "I")?;
@@ -804,8 +858,14 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
                 }
             } else if record.is_unmapped() {
                 category = "Unmapped";
+            } else if let Some(v) = xs_val {
+                if v.contains("Unassigned_") {
+                    category = normalize_read_category(&v.replace("Unassigned_", ""));
+                } else {
+                    category = "Other_Unassigned";
+                }
             } else {
-                category = normalize_read_category(&status);
+                category = "Other_Unassigned";
             }
         }
 
@@ -821,18 +881,22 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
         }
 
         if is_pair_representative(&record) {
-            let cb_val = aux_string(&record, b"CB");
-            if let Some(cb) = cb_val.filter(|s| !s.is_empty()) {
-                let entry = read_stats.entry(cb).or_default();
-                *entry.entry(category.to_string()).or_insert(0) += 1;
+            let cb_opt = aux_str(&record, b"CB").filter(|s| !s.is_empty());
+            if let Some(cb) = cb_opt {
+                let entry = if let Some(m) = read_stats_fast.get_mut(cb) {
+                    m
+                } else {
+                    read_stats_fast.entry(cb.to_string()).or_default()
+                };
+                *entry.entry(category).or_insert(0) += 1;
                 if args.source_label == "UMI" {
-                    *entry.entry("UMI_Reads".to_string()).or_insert(0) += 1;
+                    *entry.entry("UMI_Reads").or_insert(0) += 1;
                 } else if args.source_label == "Internal" {
-                    *entry.entry("Internal_Reads".to_string()).or_insert(0) += 1;
+                    *entry.entry("Internal_Reads").or_insert(0) += 1;
                 }
             } else {
-                let entry = read_stats.entry("__NO_CB__".to_string()).or_default();
-                *entry.entry("Unused BC".to_string()).or_insert(0) += 1;
+                let entry = read_stats_fast.entry("__NO_CB__".to_string()).or_default();
+                *entry.entry("Unused BC").or_insert(0) += 1;
             }
 
             if args.collect_coverage
@@ -845,18 +909,23 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
                 )
             {
                 let tid = record.tid();
-                if tid >= 0 && (tid as usize) < target_names.len() {
-                    let blocks_1based: Vec<(i64, i64)> = alignment_blocks_0based(&record)
-                        .into_iter()
-                        .map(|(s, e)| (s + 1, e + 1))
-                        .collect();
-                    if update_coverage(
-                        &target_names[tid as usize],
-                        &blocks_1based,
-                        &gene_models,
-                        &mut cov_arr,
-                    ) {
-                        cov_count += 1;
+                if tid >= 0 {
+                    if let Some(Some(chrom_bins)) = cov_by_tid.get(tid as usize) {
+                        if !blocks_parsed {
+                            fill_alignment_blocks_0based(&record, &mut blocks_buf);
+                        }
+                        for b in &mut blocks_buf {
+                            b.0 += 1;
+                            b.1 += 1;
+                        }
+                        if update_coverage_from_bins(
+                            chrom_bins,
+                            &blocks_buf,
+                            &gene_models.models,
+                            &mut cov_arr,
+                        ) {
+                            cov_count += 1;
+                        }
                     }
                 }
             }
@@ -869,12 +938,22 @@ pub fn run(args: FcPostprocessArgs) -> Result<()> {
 
     drop(writer);
 
+    let read_stats: BTreeMap<String, BTreeMap<String, u64>> = read_stats_fast
+        .into_iter()
+        .map(|(cb, m)| {
+            let inner = m.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            (cb, inner)
+        })
+        .collect();
+
     if let Some(parent) = args.stats_out.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
-    let tmp_stats = args.stats_out.with_extension("tmp.json");
+    let tmp_stats = args
+        .stats_out
+        .with_extension(format!("{}.tmp.json", std::process::id()));
     let payload = PostprocessStats {
         read_stats,
         coverage: cov_arr.to_vec(),

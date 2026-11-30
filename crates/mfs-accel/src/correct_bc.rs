@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::Args;
 use rust_htslib::bam::record::Aux;
 use rust_htslib::bam::{CompressionLevel, Header, Read as BamRead, Reader, Record, Writer};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 #[derive(Args, Debug, Clone)]
@@ -49,8 +49,8 @@ struct UnusedStats {
     unused_bc_reads: u64,
 }
 
-fn load_bc_map(path: &Path) -> HashMap<String, String> {
-    let mut bc_map = HashMap::new();
+fn load_bc_map(path: &Path) -> FxHashMap<String, String> {
+    let mut bc_map = FxHashMap::default();
     let file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return bc_map,
@@ -72,12 +72,12 @@ fn load_bc_map(path: &Path) -> HashMap<String, String> {
     bc_map
 }
 
-fn load_id_map(path: &Path) -> Result<(HashMap<String, String>, HashSet<String>)> {
+fn load_id_map(path: &Path) -> Result<(FxHashMap<String, String>, FxHashSet<String>)> {
     let file = File::open(path)
         .with_context(|| format!("Failed to open ID map file {}", path.display()))?;
     let reader = BufReader::new(file);
-    let mut id_map = HashMap::new();
-    let mut internal_bcs = HashSet::new();
+    let mut id_map = FxHashMap::default();
+    let mut internal_bcs = FxHashSet::default();
 
     for line_res in reader.lines() {
         let line = line_res?;
@@ -127,11 +127,16 @@ fn is_pair_representative(record: &Record) -> bool {
     record.is_first_in_template()
 }
 
-fn aux_string(record: &Record, tag: &[u8; 2]) -> Option<String> {
+fn aux_str<'a>(record: &'a Record, tag: &[u8; 2]) -> Option<&'a str> {
     match record.aux(tag) {
-        Ok(Aux::String(val)) => Some(val.to_string()),
+        Ok(Aux::String(val)) => Some(val),
         _ => None,
     }
+}
+
+#[cfg(test)]
+fn aux_string(record: &Record, tag: &[u8; 2]) -> Option<String> {
+    aux_str(record, tag).map(str::to_string)
 }
 
 fn set_string_tag(record: &mut Record, tag: &[u8; 2], value: &str) -> Result<()> {
@@ -142,14 +147,32 @@ fn set_string_tag(record: &mut Record, tag: &[u8; 2], value: &str) -> Result<()>
     Ok(())
 }
 
+enum OwnedAux {
+    String(String),
+    I32(i32),
+    U32(u32),
+    F32(f32),
+    Char(u8),
+}
+
+#[derive(Default)]
+struct AdjustScratch {
+    qname: Vec<u8>,
+    new_seq: Vec<u8>,
+    new_qual: Vec<u8>,
+    saved_aux: Vec<([u8; 2], OwnedAux)>,
+}
+
 /// Update sequence and qualities on an unmapped BAM record while preserving
 /// all existing auxiliary tags (since `Record::set` clears aux data).
 fn update_seq_qual_preserving_aux(
     record: &mut Record,
+    scratch: &mut AdjustScratch,
     new_seq: &[u8],
     new_qual: &[u8],
 ) -> Result<()> {
-    let qname = record.qname().to_vec();
+    scratch.qname.clear();
+    scratch.qname.extend_from_slice(record.qname());
     let flags = record.flags();
     let tid = record.tid();
     let pos = record.pos();
@@ -163,15 +186,7 @@ fn update_seq_qual_preserving_aux(
         None
     };
 
-    enum OwnedAux {
-        String(String),
-        I32(i32),
-        U32(u32),
-        F32(f32),
-        Char(u8),
-    }
-
-    let mut saved_aux: Vec<([u8; 2], OwnedAux)> = Vec::new();
+    scratch.saved_aux.clear();
     for (tag_bytes, aux) in record.aux_iter().flatten() {
         if tag_bytes.len() == 2 {
             let tag = [tag_bytes[0], tag_bytes[1]];
@@ -188,12 +203,12 @@ fn update_seq_qual_preserving_aux(
                 _ => None,
             };
             if let Some(val) = owned {
-                saved_aux.push((tag, val));
+                scratch.saved_aux.push((tag, val));
             }
         }
     }
 
-    record.set(&qname, cigar_owned.as_ref(), new_seq, new_qual);
+    record.set(&scratch.qname, cigar_owned.as_ref(), new_seq, new_qual);
     record.set_flags(flags);
     record.set_tid(tid);
     record.set_pos(pos);
@@ -202,7 +217,7 @@ fn update_seq_qual_preserving_aux(
     record.set_mpos(mpos);
     record.set_insert_size(insert_size);
 
-    for (tag, val) in saved_aux {
+    for (tag, val) in scratch.saved_aux.drain(..) {
         let _ = record.remove_aux(&tag);
         match val {
             OwnedAux::String(s) => record.push_aux(&tag, Aux::String(&s))?,
@@ -215,7 +230,11 @@ fn update_seq_qual_preserving_aux(
     Ok(())
 }
 
-fn adjust_read_sequence(record: &mut Record, is_internal: bool) -> Result<()> {
+fn adjust_read_sequence(
+    record: &mut Record,
+    is_internal: bool,
+    scratch: &mut AdjustScratch,
+) -> Result<()> {
     let flag = record.flags();
     if flag == 77 {
         let seq = record.seq().as_bytes();
@@ -225,34 +244,53 @@ fn adjust_read_sequence(record: &mut Record, is_internal: bool) -> Result<()> {
         let qual = record.qual().to_vec();
         if !is_internal {
             if seq.len() > 3 {
-                let new_seq = &seq[3..];
-                let new_qual: Vec<u8> = if qual.len() == seq.len() {
-                    qual[3..].to_vec()
+                scratch.new_seq.clear();
+                scratch.new_seq.extend_from_slice(&seq[3..]);
+                scratch.new_qual.clear();
+                if qual.len() == seq.len() {
+                    scratch.new_qual.extend_from_slice(&qual[3..]);
                 } else {
-                    vec![255u8; new_seq.len()]
-                };
-                update_seq_qual_preserving_aux(record, new_seq, &new_qual)?;
+                    scratch.new_qual.resize(scratch.new_seq.len(), 255u8);
+                    scratch.new_qual.fill(255u8);
+                }
+                let seq_owned = std::mem::take(&mut scratch.new_seq);
+                let qual_owned = std::mem::take(&mut scratch.new_qual);
+                let res = update_seq_qual_preserving_aux(record, scratch, &seq_owned, &qual_owned);
+                scratch.new_seq = seq_owned;
+                scratch.new_qual = qual_owned;
+                res?;
             }
             return Ok(());
         }
 
-        let umi_seq = aux_string(record, b"UR");
-        let umi_qual = aux_string(record, b"UY");
+        let umi_seq = aux_str(record, b"UR").map(str::to_string);
+        let umi_qual = aux_str(record, b"UY").map(str::to_string);
         if let Some(umi) = umi_seq.filter(|u| !u.is_empty()) {
-            let mut new_seq = Vec::with_capacity(umi.len() + seq.len());
-            new_seq.extend_from_slice(umi.as_bytes());
-            new_seq.extend_from_slice(&seq);
+            scratch.new_seq.clear();
+            scratch.new_seq.reserve(umi.len() + seq.len());
+            scratch.new_seq.extend_from_slice(umi.as_bytes());
+            scratch.new_seq.extend_from_slice(&seq);
 
-            let new_qual: Vec<u8> = match umi_qual {
+            scratch.new_qual.clear();
+            match umi_qual {
                 Some(uq) if uq.len() == umi.len() && !qual.is_empty() => {
-                    let mut q = Vec::with_capacity(new_seq.len());
-                    q.extend(uq.bytes().map(|b| b.saturating_sub(33)));
-                    q.extend_from_slice(&qual);
-                    q
+                    scratch.new_qual.reserve(scratch.new_seq.len());
+                    scratch
+                        .new_qual
+                        .extend(uq.bytes().map(|b| b.saturating_sub(33)));
+                    scratch.new_qual.extend_from_slice(&qual);
                 }
-                _ => vec![255u8; new_seq.len()],
-            };
-            update_seq_qual_preserving_aux(record, &new_seq, &new_qual)?;
+                _ => {
+                    scratch.new_qual.resize(scratch.new_seq.len(), 255u8);
+                    scratch.new_qual.fill(255u8);
+                }
+            }
+            let seq_owned = std::mem::take(&mut scratch.new_seq);
+            let qual_owned = std::mem::take(&mut scratch.new_qual);
+            let res = update_seq_qual_preserving_aux(record, scratch, &seq_owned, &qual_owned);
+            scratch.new_seq = seq_owned;
+            scratch.new_qual = qual_owned;
+            res?;
             let _ = record.remove_aux(b"UR");
             let _ = record.remove_aux(b"UY");
         }
@@ -267,7 +305,7 @@ pub fn run(args: CorrectBcArgs) -> Result<()> {
     let bc_map = load_bc_map(&args.binmap);
     let (id_map, internal_bcs) = match args.idmap {
         Some(ref path) if !path.as_os_str().is_empty() => load_id_map(path)?,
-        _ => (HashMap::new(), HashSet::new()),
+        _ => (FxHashMap::default(), FxHashSet::default()),
     };
 
     let mut reader = Reader::from_path(&args.input)
@@ -292,13 +330,22 @@ pub fn run(args: CorrectBcArgs) -> Result<()> {
 
     let mut unused_bc_reads: u64 = 0;
     let mut record = Record::new();
+    let mut raw_bc_buf = String::with_capacity(64);
+    let mut scratch = AdjustScratch::default();
 
     while let Some(res) = reader.read(&mut record) {
         res.context("Error reading BAM record")?;
 
-        let raw_bc = aux_string(&record, b"CR").map(|s| s.to_uppercase());
-        let raw_bc = match raw_bc {
-            Some(ref s) if !s.is_empty() => s.clone(),
+        let cr_was_lowercase;
+        raw_bc_buf.clear();
+        match aux_str(&record, b"CR") {
+            Some(s) if !s.is_empty() => {
+                cr_was_lowercase = s.bytes().any(|b| b.is_ascii_lowercase());
+                raw_bc_buf.push_str(s);
+                if cr_was_lowercase {
+                    raw_bc_buf.make_ascii_uppercase();
+                }
+            }
             _ => {
                 if args.drop_unassigned {
                     if is_pair_representative(&record) {
@@ -309,17 +356,17 @@ pub fn run(args: CorrectBcArgs) -> Result<()> {
                 out_umi.write(&record)?;
                 continue;
             }
-        };
+        }
 
-        let corrected_bc = bc_map
-            .get(&raw_bc)
-            .cloned()
-            .unwrap_or_else(|| raw_bc.clone());
-        let is_internal = internal_bcs.contains(&corrected_bc);
-        let well_id = if id_map.is_empty() {
+        let corrected_bc: &str = bc_map
+            .get(&raw_bc_buf)
+            .map(String::as_str)
+            .unwrap_or(&raw_bc_buf);
+        let is_internal = internal_bcs.contains(corrected_bc);
+        let well_id: Option<&str> = if id_map.is_empty() {
             None
         } else {
-            id_map.get(&corrected_bc).cloned()
+            id_map.get(corrected_bc).map(String::as_str)
         };
 
         if args.drop_unassigned && well_id.is_none() {
@@ -329,10 +376,19 @@ pub fn run(args: CorrectBcArgs) -> Result<()> {
             continue;
         }
 
-        adjust_read_sequence(&mut record, is_internal)?;
-        set_string_tag(&mut record, b"CR", &raw_bc)?;
-        if let Some(ref wid) = well_id {
-            set_string_tag(&mut record, b"CC", &corrected_bc)?;
+        let corrected_owned = if well_id.is_some() {
+            Some(corrected_bc.to_string())
+        } else {
+            None
+        };
+        let well_owned = well_id.map(str::to_string);
+
+        adjust_read_sequence(&mut record, is_internal, &mut scratch)?;
+        if cr_was_lowercase {
+            set_string_tag(&mut record, b"CR", &raw_bc_buf)?;
+        }
+        if let (Some(ref wid), Some(ref cbc)) = (well_owned, corrected_owned) {
+            set_string_tag(&mut record, b"CC", cbc)?;
             set_string_tag(&mut record, b"CB", wid)?;
         } else {
             let _ = record.remove_aux(b"CC");
@@ -355,7 +411,7 @@ pub fn run(args: CorrectBcArgs) -> Result<()> {
                 fs::create_dir_all(parent)?;
             }
         }
-        let tmp_path = stats_path.with_extension("tmp.json");
+        let tmp_path = stats_path.with_extension(format!("{}.tmp.json", std::process::id()));
         {
             let file = File::create(&tmp_path)?;
             let mut bw = BufWriter::new(file);

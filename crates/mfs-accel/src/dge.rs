@@ -1,5 +1,7 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Ordering as CmpOrdering;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +17,7 @@ use rust_htslib::bam::record::Aux;
 use rust_htslib::bam::{
     CompressionLevel, FetchDefinition, Header, IndexedReader, Read as BamRead, Record, Writer,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 #[derive(Args, Debug, Clone)]
@@ -51,29 +54,81 @@ fn default_threads() -> usize {
     1
 }
 
-type CorrectionMap = HashMap<usize, HashMap<usize, HashMap<Vec<u8>, Vec<u8>>>>;
+#[derive(Clone, Eq)]
+enum UmiKey {
+    Inline { len: u8, buf: [u8; 16] },
+    Heap(Box<[u8]>),
+}
+
+impl UmiKey {
+    fn from_bytes(bytes: &[u8]) -> Self {
+        if bytes.len() <= 16 {
+            let mut buf = [0u8; 16];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline {
+                len: bytes.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(bytes.to_vec().into_boxed_slice())
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Heap(b) => b,
+        }
+    }
+}
+
+impl PartialEq for UmiKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Hash for UmiKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
+impl Ord for UmiKey {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl PartialOrd for UmiKey {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+type CorrectionMap = FxHashMap<usize, FxHashMap<usize, FxHashMap<UmiKey, UmiKey>>>;
 
 #[derive(Default)]
 struct ContigCounts {
-    read_exon: HashMap<usize, HashMap<usize, u64>>,
-    read_intron: HashMap<usize, HashMap<usize, u64>>,
-    umi_exon: HashMap<usize, HashMap<usize, HashMap<Vec<u8>, u64>>>,
-    umi_intron: HashMap<usize, HashMap<usize, HashMap<Vec<u8>, u64>>>,
-    global_umis: HashMap<usize, HashMap<Vec<u8>, u64>>,
+    read_exon: FxHashMap<usize, FxHashMap<usize, u64>>,
+    read_intron: FxHashMap<usize, FxHashMap<usize, u64>>,
+    umi_exon: FxHashMap<usize, FxHashMap<usize, FxHashMap<UmiKey, u64>>>,
+    umi_intron: FxHashMap<usize, FxHashMap<usize, FxHashMap<UmiKey, u64>>>,
+    global_umis: FxHashMap<usize, FxHashMap<UmiKey, u64>>,
 }
 
 struct BarcodePass1Data {
-    umi_exon: HashMap<usize, HashMap<Vec<u8>, u64>>,
-    umi_intron: HashMap<usize, HashMap<Vec<u8>, u64>>,
-    global_umis: HashMap<Vec<u8>, u64>,
+    umi_exon: FxHashMap<usize, FxHashMap<UmiKey, u64>>,
+    umi_intron: FxHashMap<usize, FxHashMap<UmiKey, u64>>,
+    global_umis: FxHashMap<UmiKey, u64>,
 }
 
 struct ClusteredBarcodeResult {
     bc_idx: usize,
-    umi_exon: HashMap<usize, u64>,
-    umi_intron: HashMap<usize, u64>,
-    umi_inex: HashMap<usize, u64>,
-    corrections: HashMap<usize, HashMap<Vec<u8>, Vec<u8>>>,
+    umi_exon: FxHashMap<usize, u64>,
+    umi_intron: FxHashMap<usize, u64>,
+    umi_inex: FxHashMap<usize, u64>,
+    corrections: FxHashMap<usize, FxHashMap<UmiKey, UmiKey>>,
     global_dist: Vec<u64>,
     gene_dist: Vec<u64>,
 }
@@ -122,7 +177,7 @@ fn write_json_atomic<T: Serialize>(path: &Path, payload: &T) -> Result<()> {
             fs::create_dir_all(parent)?;
         }
     }
-    let tmp_path = path.with_extension("tmp.json");
+    let tmp_path = path.with_extension(format!("{}.tmp.json", unique_run_token()));
     {
         let file = File::create(&tmp_path)?;
         let mut bw = BufWriter::new(file);
@@ -135,11 +190,12 @@ fn write_json_atomic<T: Serialize>(path: &Path, payload: &T) -> Result<()> {
 
 /// Deterministically map low-count UMI neighbors to higher-count parents,
 /// matching `mfsflow/scripts/umi_utils.py::cluster_umis` semantics.
-pub fn cluster_umis(counts: &HashMap<Vec<u8>, u64>, threshold: usize) -> HashMap<Vec<u8>, Vec<u8>> {
-    let mut unique_umis: Vec<(&Vec<u8>, u64)> = counts.iter().map(|(u, &c)| (u, c)).collect();
+fn cluster_umis(counts: &FxHashMap<UmiKey, u64>, threshold: usize) -> FxHashMap<UmiKey, UmiKey> {
+    let mut unique_umis: Vec<(&UmiKey, u64)> = counts.iter().map(|(u, &c)| (u, c)).collect();
     unique_umis.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
 
-    let mut parent_map: HashMap<Vec<u8>, Vec<u8>> = HashMap::with_capacity(unique_umis.len());
+    let mut parent_map: FxHashMap<UmiKey, UmiKey> = FxHashMap::default();
+    parent_map.reserve(unique_umis.len());
     for (u, _) in &unique_umis {
         parent_map.insert((*u).clone(), (*u).clone());
     }
@@ -147,14 +203,14 @@ pub fn cluster_umis(counts: &HashMap<Vec<u8>, u64>, threshold: usize) -> HashMap
         return parent_map;
     }
 
-    let umi_set: HashSet<&[u8]> = unique_umis.iter().map(|(u, _)| u.as_slice()).collect();
-    let mut visited: HashSet<Vec<u8>> = HashSet::new();
+    let umi_set: FxHashSet<&[u8]> = unique_umis.iter().map(|(u, _)| u.as_slice()).collect();
+    let mut visited: FxHashSet<UmiKey> = FxHashSet::default();
 
     for (parent, _) in &unique_umis {
         if visited.contains(*parent) {
             continue;
         }
-        let mut buf = (*parent).clone();
+        let mut buf = (*parent).as_slice().to_vec();
         let mut neighbors = Vec::new();
         for dist in 1..=threshold {
             collect_hamming_neighbors(&mut buf, 0, dist, &umi_set, &visited, &mut neighbors);
@@ -173,13 +229,16 @@ fn collect_hamming_neighbors(
     buf: &mut Vec<u8>,
     start_pos: usize,
     remaining_dist: usize,
-    umi_set: &HashSet<&[u8]>,
-    visited: &HashSet<Vec<u8>>,
-    out: &mut Vec<Vec<u8>>,
+    umi_set: &FxHashSet<&[u8]>,
+    visited: &FxHashSet<UmiKey>,
+    out: &mut Vec<UmiKey>,
 ) {
     if remaining_dist == 0 {
-        if umi_set.contains(buf.as_slice()) && !visited.contains(buf.as_slice()) {
-            out.push(buf.clone());
+        if umi_set.contains(buf.as_slice()) {
+            let key = UmiKey::from_bytes(buf);
+            if !visited.contains(&key) {
+                out.push(key);
+            }
         }
         return;
     }
@@ -268,7 +327,7 @@ fn partition_contiguous_tids(tids_with_loads: &[(u32, u64)], max_workers: usize)
 }
 
 fn write_sparse_matrix(
-    counts: &HashMap<usize, HashMap<usize, u64>>,
+    counts: &FxHashMap<usize, FxHashMap<usize, u64>>,
     genes: &[[String; 2]],
     barcodes: &[String],
     expression_root: &Path,
@@ -288,9 +347,10 @@ fn write_sparse_matrix(
     let barcodes_final = full_dir.join("barcodes.tsv.gz");
     let features_final = full_dir.join("features.tsv.gz");
 
-    let matrix_tmp = full_dir.join(".matrix.mtx.gz.tmp");
-    let barcodes_tmp = full_dir.join(".barcodes.tsv.gz.tmp");
-    let features_tmp = full_dir.join(".features.tsv.gz.tmp");
+    let token = unique_run_token();
+    let matrix_tmp = full_dir.join(format!(".matrix.mtx.gz.{token}.tmp"));
+    let barcodes_tmp = full_dir.join(format!(".barcodes.tsv.gz.{token}.tmp"));
+    let features_tmp = full_dir.join(format!(".features.tsv.gz.{token}.tmp"));
 
     {
         let mut gz = BufWriter::new(GzEncoder::new(
@@ -300,15 +360,17 @@ fn write_sparse_matrix(
         writeln!(gz, "%%MatrixMarket matrix coordinate integer general")?;
         writeln!(gz, "%")?;
         writeln!(gz, "{} {} {}", genes.len(), barcodes.len(), nnz)?;
+        let mut entries: Vec<(usize, u64)> = Vec::new();
         for col_idx in 0..barcodes.len() {
             if let Some(gmap) = counts.get(&col_idx) {
-                let mut entries: Vec<(usize, u64)> = gmap
-                    .iter()
-                    .filter(|&(_, &c)| c > 0)
-                    .map(|(&g_idx, &c)| (g_idx, c))
-                    .collect();
+                entries.clear();
+                entries.extend(
+                    gmap.iter()
+                        .filter(|&(_, &c)| c > 0)
+                        .map(|(&g_idx, &c)| (g_idx, c)),
+                );
                 entries.sort_unstable_by_key(|&(g_idx, _)| g_idx);
-                for (row_idx, count) in entries {
+                for &(row_idx, count) in &entries {
                     writeln!(gz, "{} {} {}", row_idx + 1, col_idx + 1, count)?;
                 }
             }
@@ -345,8 +407,8 @@ fn write_sparse_matrix(
 }
 
 fn summarize_exon_intron(
-    exon_counts: &HashMap<usize, HashMap<usize, u64>>,
-    intron_counts: &HashMap<usize, HashMap<usize, u64>>,
+    exon_counts: &FxHashMap<usize, FxHashMap<usize, u64>>,
+    intron_counts: &FxHashMap<usize, FxHashMap<usize, u64>>,
     barcodes: &[String],
 ) -> SplitSummary {
     let mut exon_summary = BTreeMap::new();
@@ -358,7 +420,7 @@ fn summarize_exon_intron(
         let in_map = intron_counts.get(&bc_idx);
 
         let mut ex_umis = 0u64;
-        let mut ex_genes = HashSet::new();
+        let mut ex_genes: FxHashSet<usize> = FxHashSet::default();
         if let Some(m) = ex_map {
             for (&g, &v) in m {
                 if v > 0 {
@@ -378,7 +440,7 @@ fn summarize_exon_intron(
         }
 
         let mut in_umis = 0u64;
-        let mut in_genes = HashSet::new();
+        let mut in_genes: FxHashSet<usize> = FxHashSet::default();
         if let Some(m) = in_map {
             for (&g, &v) in m {
                 if v > 0 {
@@ -418,8 +480,8 @@ fn summarize_exon_intron(
 
 fn resolve_corrected_umi(
     record: &Record,
-    bc_to_idx: &HashMap<String, usize>,
-    gene_to_idx: &HashMap<String, usize>,
+    bc_to_idx: &FxHashMap<String, usize>,
+    gene_to_idx: &FxHashMap<String, usize>,
     correction_map: &CorrectionMap,
     ham_dist: usize,
 ) -> (Option<String>, bool) {
@@ -441,8 +503,12 @@ fn resolve_corrected_umi(
     };
     if let Some(bc_map) = correction_map.get(&bc) {
         if let Some(gene_map) = bc_map.get(&gene) {
-            if let Some(parent) = gene_map.get(raw_umi.as_bytes()) {
-                return (Some(String::from_utf8_lossy(parent).into_owned()), true);
+            let key = UmiKey::from_bytes(raw_umi.as_bytes());
+            if let Some(parent) = gene_map.get(&key) {
+                return (
+                    Some(String::from_utf8_lossy(parent.as_slice()).into_owned()),
+                    true,
+                );
             }
             return (Some(raw_umi.to_string()), true);
         }
@@ -481,8 +547,8 @@ fn write_ub_bam_parallel(
     input_bam: &Path,
     out_bam: &Path,
     tids_with_loads: &[(u32, u64)],
-    bc_to_idx: &HashMap<String, usize>,
-    gene_to_idx: &HashMap<String, usize>,
+    bc_to_idx: &FxHashMap<String, usize>,
+    gene_to_idx: &FxHashMap<String, usize>,
     correction_map: &CorrectionMap,
     ham_dist: usize,
     samtools_exec: &str,
@@ -518,7 +584,7 @@ fn write_ub_bam_parallel(
             let _ = reader.set_threads(io_threads);
             let mut writer = Writer::from_path(chunk_path, &header, rust_htslib::bam::Format::Bam)?;
             let _ = writer.set_threads(io_threads);
-            let _ = writer.set_compression_level(CompressionLevel::Level(6));
+            let _ = writer.set_compression_level(CompressionLevel::Level(2));
 
             let mut record = Record::new();
             let write_fetched = |reader: &mut IndexedReader,
@@ -599,13 +665,13 @@ pub fn run(args: DgeArgs) -> Result<()> {
         .build()
         .context("Failed to create rayon thread pool")?;
 
-    let bc_to_idx: HashMap<String, usize> = spec
+    let bc_to_idx: FxHashMap<String, usize> = spec
         .barcodes
         .iter()
         .enumerate()
         .map(|(i, bc)| (bc.clone(), i))
         .collect();
-    let gene_to_idx: HashMap<String, usize> = spec
+    let gene_to_idx: FxHashMap<String, usize> = spec
         .genes
         .iter()
         .enumerate()
@@ -617,7 +683,7 @@ pub fn run(args: DgeArgs) -> Result<()> {
             .with_context(|| format!("Failed to open indexed BAM {}", spec.input_bam.display()))?;
         let n_targets = reader.header().target_count();
         let idx_stats = reader.index_stats().unwrap_or_default();
-        let mut load_map: HashMap<i64, u64> = HashMap::new();
+        let mut load_map: FxHashMap<i64, u64> = FxHashMap::default();
         for (tid, _len, mapped, _unmapped) in idx_stats {
             load_map.insert(tid, mapped);
         }
@@ -647,9 +713,11 @@ pub fn run(args: DgeArgs) -> Result<()> {
                             Some(&idx) => idx,
                             None => continue,
                         };
-                        let umi_bytes = aux_str(&record, b"UR").map(|s| s.as_bytes().to_vec());
+
                         if spec.collect_global_umis {
-                            if let Some(ref u) = umi_bytes {
+                            let umi_key =
+                                aux_str(&record, b"UR").map(|s| UmiKey::from_bytes(s.as_bytes()));
+                            if let Some(ref u) = umi_key {
                                 *local
                                     .global_umis
                                     .entry(bc_idx)
@@ -657,46 +725,84 @@ pub fn run(args: DgeArgs) -> Result<()> {
                                     .entry(u.clone())
                                     .or_insert(0) += 1;
                             }
-                        }
-                        let gene_idx =
-                            match aux_str(&record, b"GX").and_then(|g| gene_to_idx.get(g)) {
-                                Some(&idx) => idx,
-                                None => continue,
+                            let gene_idx =
+                                match aux_str(&record, b"GX").and_then(|g| gene_to_idx.get(g)) {
+                                    Some(&idx) => idx,
+                                    None => continue,
+                                };
+                            let is_intron = match aux_str(&record, b"RE") {
+                                Some("N") => true,
+                                Some("E") | None => false,
+                                Some(_) => continue,
                             };
-
-                        let is_intron = match aux_str(&record, b"RE") {
-                            Some("N") => true,
-                            Some("E") | None => false,
-                            Some(_) => continue,
-                        };
-                        if !spec.count_introns && is_intron {
-                            continue;
-                        }
-
-                        let read_target = if is_intron {
-                            &mut local.read_intron
-                        } else {
-                            &mut local.read_exon
-                        };
-                        *read_target
-                            .entry(bc_idx)
-                            .or_default()
-                            .entry(gene_idx)
-                            .or_insert(0) += 1;
-
-                        if let Some(u) = umi_bytes {
-                            let umi_target = if is_intron {
-                                &mut local.umi_intron
+                            if !spec.count_introns && is_intron {
+                                continue;
+                            }
+                            let read_target = if is_intron {
+                                &mut local.read_intron
                             } else {
-                                &mut local.umi_exon
+                                &mut local.read_exon
                             };
-                            *umi_target
+                            *read_target
                                 .entry(bc_idx)
                                 .or_default()
                                 .entry(gene_idx)
-                                .or_default()
-                                .entry(u)
                                 .or_insert(0) += 1;
+
+                            if let Some(u) = umi_key {
+                                let umi_target = if is_intron {
+                                    &mut local.umi_intron
+                                } else {
+                                    &mut local.umi_exon
+                                };
+                                *umi_target
+                                    .entry(bc_idx)
+                                    .or_default()
+                                    .entry(gene_idx)
+                                    .or_default()
+                                    .entry(u)
+                                    .or_insert(0) += 1;
+                            }
+                        } else {
+                            let gene_idx =
+                                match aux_str(&record, b"GX").and_then(|g| gene_to_idx.get(g)) {
+                                    Some(&idx) => idx,
+                                    None => continue,
+                                };
+                            let is_intron = match aux_str(&record, b"RE") {
+                                Some("N") => true,
+                                Some("E") | None => false,
+                                Some(_) => continue,
+                            };
+                            if !spec.count_introns && is_intron {
+                                continue;
+                            }
+                            let read_target = if is_intron {
+                                &mut local.read_intron
+                            } else {
+                                &mut local.read_exon
+                            };
+                            *read_target
+                                .entry(bc_idx)
+                                .or_default()
+                                .entry(gene_idx)
+                                .or_insert(0) += 1;
+
+                            if let Some(umi_str) = aux_str(&record, b"UR") {
+                                let u = UmiKey::from_bytes(umi_str.as_bytes());
+                                let umi_target = if is_intron {
+                                    &mut local.umi_intron
+                                } else {
+                                    &mut local.umi_exon
+                                };
+                                *umi_target
+                                    .entry(bc_idx)
+                                    .or_default()
+                                    .entry(gene_idx)
+                                    .or_default()
+                                    .entry(u)
+                                    .or_insert(0) += 1;
+                            }
                         }
                     }
                 }
@@ -705,10 +811,10 @@ pub fn run(args: DgeArgs) -> Result<()> {
             .collect::<Result<Vec<ContigCounts>>>()
     })?;
 
-    let mut read_exon: HashMap<usize, HashMap<usize, u64>> = HashMap::new();
-    let mut read_intron: HashMap<usize, HashMap<usize, u64>> = HashMap::new();
-    let mut read_inex: HashMap<usize, HashMap<usize, u64>> = HashMap::new();
-    let mut per_bc_pass1: HashMap<usize, BarcodePass1Data> = HashMap::new();
+    let mut read_exon: FxHashMap<usize, FxHashMap<usize, u64>> = FxHashMap::default();
+    let mut read_intron: FxHashMap<usize, FxHashMap<usize, u64>> = FxHashMap::default();
+    let mut read_inex: FxHashMap<usize, FxHashMap<usize, u64>> = FxHashMap::default();
+    let mut per_bc_pass1: FxHashMap<usize, BarcodePass1Data> = FxHashMap::default();
 
     for chunk in chunk_results {
         for (bc_idx, gmap) in chunk.read_exon {
@@ -731,9 +837,9 @@ pub fn run(args: DgeArgs) -> Result<()> {
             let entry = per_bc_pass1
                 .entry(bc_idx)
                 .or_insert_with(|| BarcodePass1Data {
-                    umi_exon: HashMap::new(),
-                    umi_intron: HashMap::new(),
-                    global_umis: HashMap::new(),
+                    umi_exon: FxHashMap::default(),
+                    umi_intron: FxHashMap::default(),
+                    global_umis: FxHashMap::default(),
                 });
             for (g_idx, umap) in gmap {
                 let g_target = entry.umi_exon.entry(g_idx).or_default();
@@ -746,9 +852,9 @@ pub fn run(args: DgeArgs) -> Result<()> {
             let entry = per_bc_pass1
                 .entry(bc_idx)
                 .or_insert_with(|| BarcodePass1Data {
-                    umi_exon: HashMap::new(),
-                    umi_intron: HashMap::new(),
-                    global_umis: HashMap::new(),
+                    umi_exon: FxHashMap::default(),
+                    umi_intron: FxHashMap::default(),
+                    global_umis: FxHashMap::default(),
                 });
             for (g_idx, umap) in gmap {
                 let g_target = entry.umi_intron.entry(g_idx).or_default();
@@ -762,9 +868,9 @@ pub fn run(args: DgeArgs) -> Result<()> {
                 let entry = per_bc_pass1
                     .entry(bc_idx)
                     .or_insert_with(|| BarcodePass1Data {
-                        umi_exon: HashMap::new(),
-                        umi_intron: HashMap::new(),
-                        global_umis: HashMap::new(),
+                        umi_exon: FxHashMap::default(),
+                        umi_intron: FxHashMap::default(),
+                        global_umis: FxHashMap::default(),
                     });
                 for (u, cnt) in umap {
                     *entry.global_umis.entry(u).or_insert(0) += cnt;
@@ -780,19 +886,19 @@ pub fn run(args: DgeArgs) -> Result<()> {
         bc_tasks
             .into_par_iter()
             .map(|(bc_idx, data)| {
-                let mut all_genes: HashSet<usize> = data.umi_exon.keys().copied().collect();
+                let mut all_genes: FxHashSet<usize> = data.umi_exon.keys().copied().collect();
                 all_genes.extend(data.umi_intron.keys().copied());
 
-                let mut res_ex = HashMap::new();
-                let mut res_in = HashMap::new();
-                let mut res_inex = HashMap::new();
-                let mut res_corr = HashMap::new();
+                let mut res_ex = FxHashMap::default();
+                let mut res_in = FxHashMap::default();
+                let mut res_inex = FxHashMap::default();
+                let mut res_corr = FxHashMap::default();
                 let mut gene_dist = Vec::new();
 
                 for g_idx in all_genes {
                     let ex_umis = data.umi_exon.get(&g_idx);
                     let in_umis = data.umi_intron.get(&g_idx);
-                    let mut total_umis: HashMap<Vec<u8>, u64> = HashMap::new();
+                    let mut total_umis: FxHashMap<UmiKey, u64> = FxHashMap::default();
                     if let Some(m) = ex_umis {
                         for (u, &c) in m {
                             *total_umis.entry(u.clone()).or_insert(0) += c;
@@ -809,7 +915,7 @@ pub fn run(args: DgeArgs) -> Result<()> {
 
                     let mapping = cluster_umis(&total_umis, spec.ham_dist);
                     if need_correction_map {
-                        let sparse: HashMap<Vec<u8>, Vec<u8>> = mapping
+                        let sparse: FxHashMap<UmiKey, UmiKey> = mapping
                             .iter()
                             .filter(|(child, parent)| child != parent)
                             .map(|(child, parent)| (child.clone(), parent.clone()))
@@ -817,12 +923,12 @@ pub fn run(args: DgeArgs) -> Result<()> {
                         res_corr.insert(g_idx, sparse);
                     }
 
-                    let unique_total: HashSet<&[u8]> =
+                    let unique_total: FxHashSet<&[u8]> =
                         total_umis.keys().map(|u| mapping[u].as_slice()).collect();
                     res_inex.insert(g_idx, unique_total.len() as u64);
 
                     if spec.collect_global_umis {
-                        let mut canonical_counts: HashMap<&[u8], u64> = HashMap::new();
+                        let mut canonical_counts: FxHashMap<&[u8], u64> = FxHashMap::default();
                         for (u, &cnt) in &total_umis {
                             *canonical_counts.entry(mapping[u].as_slice()).or_insert(0) += cnt;
                         }
@@ -830,12 +936,12 @@ pub fn run(args: DgeArgs) -> Result<()> {
                     }
 
                     if let Some(m) = ex_umis {
-                        let unique_ex: HashSet<&[u8]> =
+                        let unique_ex: FxHashSet<&[u8]> =
                             m.keys().map(|u| mapping[u].as_slice()).collect();
                         res_ex.insert(g_idx, unique_ex.len() as u64);
                     }
                     if let Some(m) = in_umis {
-                        let unique_in: HashSet<&[u8]> =
+                        let unique_in: FxHashSet<&[u8]> =
                             m.keys().map(|u| mapping[u].as_slice()).collect();
                         res_in.insert(g_idx, unique_in.len() as u64);
                     }
@@ -844,7 +950,7 @@ pub fn run(args: DgeArgs) -> Result<()> {
                 let mut global_dist = Vec::new();
                 if spec.collect_global_umis && !data.global_umis.is_empty() {
                     let mapping = cluster_umis(&data.global_umis, spec.ham_dist);
-                    let mut canonical_counts: HashMap<&[u8], u64> = HashMap::new();
+                    let mut canonical_counts: FxHashMap<&[u8], u64> = FxHashMap::default();
                     for (u, &cnt) in &data.global_umis {
                         *canonical_counts.entry(mapping[u].as_slice()).or_insert(0) += cnt;
                     }
@@ -864,10 +970,10 @@ pub fn run(args: DgeArgs) -> Result<()> {
             .collect()
     });
 
-    let mut umi_exon_counts: HashMap<usize, HashMap<usize, u64>> = HashMap::new();
-    let mut umi_intron_counts: HashMap<usize, HashMap<usize, u64>> = HashMap::new();
-    let mut umi_inex_counts: HashMap<usize, HashMap<usize, u64>> = HashMap::new();
-    let mut correction_map: CorrectionMap = HashMap::new();
+    let mut umi_exon_counts: FxHashMap<usize, FxHashMap<usize, u64>> = FxHashMap::default();
+    let mut umi_intron_counts: FxHashMap<usize, FxHashMap<usize, u64>> = FxHashMap::default();
+    let mut umi_inex_counts: FxHashMap<usize, FxHashMap<usize, u64>> = FxHashMap::default();
+    let mut correction_map: CorrectionMap = FxHashMap::default();
     let mut global_umi_freq: BTreeMap<String, u64> = BTreeMap::new();
     let mut gene_umi_freq: BTreeMap<String, u64> = BTreeMap::new();
 
@@ -907,50 +1013,30 @@ pub fn run(args: DgeArgs) -> Result<()> {
     }
 
     let expression_root = spec.out_dir.join("expression");
-    write_sparse_matrix(
-        &umi_exon_counts,
-        &spec.genes,
-        &spec.barcodes,
-        &expression_root,
-        &format!("{}.exon.umi", spec.project),
-    )?;
-    write_sparse_matrix(
-        &read_exon,
-        &spec.genes,
-        &spec.barcodes,
-        &expression_root,
-        &format!("{}.exon.read", spec.project),
-    )?;
+    type MatrixCountTable = FxHashMap<usize, FxHashMap<usize, u64>>;
+    let mut matrix_jobs: Vec<(&MatrixCountTable, String)> = vec![
+        (&umi_exon_counts, format!("{}.exon.umi", spec.project)),
+        (&read_exon, format!("{}.exon.read", spec.project)),
+    ];
     if spec.count_introns {
-        write_sparse_matrix(
-            &umi_intron_counts,
-            &spec.genes,
-            &spec.barcodes,
-            &expression_root,
-            &format!("{}.intron.umi", spec.project),
-        )?;
-        write_sparse_matrix(
-            &umi_inex_counts,
-            &spec.genes,
-            &spec.barcodes,
-            &expression_root,
-            &format!("{}.inex.umi", spec.project),
-        )?;
-        write_sparse_matrix(
-            &read_intron,
-            &spec.genes,
-            &spec.barcodes,
-            &expression_root,
-            &format!("{}.intron.read", spec.project),
-        )?;
-        write_sparse_matrix(
-            &read_inex,
-            &spec.genes,
-            &spec.barcodes,
-            &expression_root,
-            &format!("{}.inex.read", spec.project),
-        )?;
+        matrix_jobs.push((&umi_intron_counts, format!("{}.intron.umi", spec.project)));
+        matrix_jobs.push((&umi_inex_counts, format!("{}.inex.umi", spec.project)));
+        matrix_jobs.push((&read_intron, format!("{}.intron.read", spec.project)));
+        matrix_jobs.push((&read_inex, format!("{}.inex.read", spec.project)));
     }
+    pool.install(|| {
+        matrix_jobs
+            .par_iter()
+            .try_for_each(|(counts, subdir_name)| {
+                write_sparse_matrix(
+                    counts,
+                    &spec.genes,
+                    &spec.barcodes,
+                    &expression_root,
+                    subdir_name,
+                )
+            })
+    })?;
 
     let cell_stats = CellMatrixStats {
         schema_version: 1,
@@ -989,13 +1075,13 @@ mod tests {
 
     #[test]
     fn test_cluster_umis_handles_n_and_deterministic_order() {
-        let mut counts = HashMap::new();
-        counts.insert(b"ACGT".to_vec(), 10);
-        counts.insert(b"ACGN".to_vec(), 2);
-        counts.insert(b"TTTT".to_vec(), 5);
+        let mut counts = FxHashMap::default();
+        counts.insert(UmiKey::from_bytes(b"ACGT"), 10);
+        counts.insert(UmiKey::from_bytes(b"ACGN"), 2);
+        counts.insert(UmiKey::from_bytes(b"TTTT"), 5);
         let mapping = cluster_umis(&counts, 1);
-        assert_eq!(mapping[b"ACGN".as_slice()], b"ACGT");
-        assert_eq!(mapping[b"TTTT".as_slice()], b"TTTT");
+        assert_eq!(mapping[&UmiKey::from_bytes(b"ACGN")].as_slice(), b"ACGT");
+        assert_eq!(mapping[&UmiKey::from_bytes(b"TTTT")].as_slice(), b"TTTT");
     }
 
     #[test]
