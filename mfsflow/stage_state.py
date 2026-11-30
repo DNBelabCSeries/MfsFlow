@@ -28,6 +28,20 @@ def _config_bool(value, default=False):
     return bool(value)
 
 
+def _drop_unassigned_bc_enabled(runtime):
+    performance_opts = (runtime.config or {}).get("performance_opts") or {}
+    return _config_bool(performance_opts.get("drop_unassigned_bc"), default=False)
+
+
+def _stream_bc_correction_enabled(runtime):
+    performance_opts = (runtime.config or {}).get("performance_opts") or {}
+    return _config_bool(performance_opts.get("stream_bc_correction"), default=False)
+
+
+def _unused_bc_stats_path(runtime):
+    return os.path.join(stats_dir(runtime.out_dir), f"{runtime.project}.unused_bc_stats.json")
+
+
 def _artifact_record(path):
     stat = os.stat(path)
     return {
@@ -456,7 +470,7 @@ def stage_artifacts(runtime, stage):
     tmp_dir = runtime.tmp_merge_path
 
     if stage == FILTERING:
-        return _glob_files([
+        patterns = [
             os.path.join(tmp_dir, f"{project}*.raw.tagged.bam"),
             os.path.join(tmp_dir, f"{project}*.filtered.tagged.umi.bam"),
             os.path.join(tmp_dir, f"{project}*.filtered.tagged.internal.bam"),
@@ -464,12 +478,18 @@ def stage_artifacts(runtime, stage):
             os.path.join(out_dir, "stats", f"{project}.q30_stats.tsv"),
             os.path.join(out_dir, f"{project}.BCstats.txt"),
             os.path.join(out_dir, "config", "expect_id_barcode.tsv"),
-        ])
+        ]
+        if not _stream_bc_correction_enabled(runtime):
+            patterns.append(_unused_bc_stats_path(runtime))
+        return _glob_files(patterns)
     if stage == MAPPING:
-        return _glob_files([
+        patterns = [
             os.path.join(out_dir, f"{project}.filtered.tagged.*.Aligned.out.bam"),
             os.path.join(out_dir, f"{project}.filtered.tagged.*.Aligned.toTranscriptome.out.bam"),
-        ])
+        ]
+        if _stream_bc_correction_enabled(runtime):
+            patterns.append(_unused_bc_stats_path(runtime))
+        return _glob_files(patterns)
     if stage == COUNTING:
         return _glob_files([
             os.path.join(expression_dir(out_dir), f"{project}.*", "matrix.mtx.gz"),
@@ -501,11 +521,23 @@ def _validate_stage_outputs(runtime, stage, artifacts):
         )
         if not has_mapping_input:
             raise RuntimeError("Filtering completed but no non-empty Mapping input BAM chunks were found.")
+        if _drop_unassigned_bc_enabled(runtime) and not _stream_bc_correction_enabled(runtime):
+            unused_stats = _unused_bc_stats_path(runtime)
+            if not _nonempty_file(unused_stats):
+                raise RuntimeError(
+                    f"Filtering completed with drop_unassigned_bc enabled but {unused_stats} is missing or empty."
+                )
         _quickcheck_bams(runtime, [path for path in artifacts if path.endswith(".bam")], unmapped=True)
     elif stage == MAPPING:
         umi_bam = os.path.join(out_dir, f"{project}.filtered.tagged.umi.Aligned.out.bam")
         if not _nonempty_file(umi_bam):
             raise RuntimeError(f"Mapping completed but required UMI aligned BAM is missing or empty: {umi_bam}")
+        if _drop_unassigned_bc_enabled(runtime) and _stream_bc_correction_enabled(runtime):
+            unused_stats = _unused_bc_stats_path(runtime)
+            if not _nonempty_file(unused_stats):
+                raise RuntimeError(
+                    f"Mapping completed with streaming drop_unassigned_bc enabled but {unused_stats} is missing or empty."
+                )
         _quickcheck_bams(runtime, [path for path in artifacts if path.endswith(".bam")])
     elif stage == COUNTING:
         matrix = os.path.join(expression_dir(out_dir), f"{project}.exon.umi", "matrix.mtx.gz")
@@ -661,6 +693,12 @@ def validate_resume_inputs(runtime):
             raise RuntimeError(
                 f"Cannot resume from Counting: required Mapping artifact is missing or empty: {required}"
             )
+        if _drop_unassigned_bc_enabled(runtime):
+            unused_stats = _unused_bc_stats_path(runtime)
+            if not _nonempty_file(unused_stats):
+                raise RuntimeError(
+                    f"Cannot resume from Counting: drop_unassigned_bc is enabled but {unused_stats} is missing or empty."
+                )
         _quickcheck_bams(runtime, [required])
     elif stage == SUMMARISING:
         if os.path.exists(os.path.join(stage_state_dir(out_dir), f"{COUNTING}.manifest.json")):

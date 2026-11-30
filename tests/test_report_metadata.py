@@ -734,6 +734,119 @@ class ReportMetadataTests(unittest.TestCase):
 
             self.assertEqual(metrics["rna_estm_Num_cell"], "")
 
+    def test_custom_384_plate_wells_use_auto_template_with_custom_mode(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir) / "XPRESS_PROCESSING"
+            stats_dir = outdir / "stats"
+            config_dir = outdir / "config"
+            stats_dir.mkdir(parents=True)
+            config_dir.mkdir()
+            (config_dir / "expect_id_barcode.tsv").write_text(
+                "wellID\tumi_barcodes\tinternal_barcodes\n"
+                "A1\tAAAA\tCCCC\n"
+                "B03\tGGGG\tTTTT\n"
+                "P24\tACGT\tTGCA\n",
+                encoding="utf-8",
+            )
+            (stats_dir / "sample.stats.tsv").write_text(
+                "wellID\tinternal_reads\tumi_reads\tall_reads\tMappingRatio\t"
+                "Intron_Exon_genes\tIntron_Exon_umis\n"
+                "A1\t1000\t1000\t2000\t0.8\t150\t200\n"
+                "B03\t800\t900\t1700\t0.75\t120\t180\n",
+                encoding="utf-8",
+            )
+
+            report_path = generate_multi_report(
+                "sample",
+                str(outdir),
+                {
+                    "project": "sample",
+                    "out_dir": str(outdir),
+                    "sample": {"sample_type": "custom"},
+                    "reference": {},
+                },
+            )
+            self.assertEqual(report_path.name, "sample_custom_barcode_report.html")
+            html = report_path.read_text(encoding="utf-8")
+            self.assertIn('id="plate-plot"', html)
+            self.assertIn('"plate":"1"', html)
+
+            node = shutil.which("node")
+            if node:
+                scripts = [s for s in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S) if s.strip()]
+                for index, script in enumerate(scripts):
+                    script_path = Path(tmpdir) / f"custom_plate_{index}.js"
+                    script_path.write_text(script, encoding="utf-8")
+                    result = subprocess.run([node, "--check", str(script_path)], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_custom_non_plate_wells_keep_manual_template(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir) / "XPRESS_PROCESSING"
+            stats_dir = outdir / "stats"
+            config_dir = outdir / "config"
+            stats_dir.mkdir(parents=True)
+            config_dir.mkdir()
+            (config_dir / "expect_id_barcode.tsv").write_text(
+                "wellID\tumi_barcodes\tinternal_barcodes\n"
+                "Sample1\tAAAA\tCCCC\n"
+                "Ctrl_1\tGGGG\tTTTT\n",
+                encoding="utf-8",
+            )
+            (stats_dir / "sample.stats.tsv").write_text(
+                "wellID\tinternal_reads\tumi_reads\tall_reads\tMappingRatio\t"
+                "Intron_Exon_genes\tIntron_Exon_umis\n"
+                "Sample1\t1000\t1000\t2000\t0.8\t150\t200\n",
+                encoding="utf-8",
+            )
+
+            report_path = generate_multi_report(
+                "sample",
+                str(outdir),
+                {
+                    "project": "sample",
+                    "out_dir": str(outdir),
+                    "sample": {"sample_type": "custom"},
+                    "reference": {},
+                },
+            )
+            html = report_path.read_text(encoding="utf-8")
+            self.assertNotIn('id="plate-plot"', html)
+
+    def test_custom_plate_coordinate_collision_falls_back_to_manual_template(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir) / "XPRESS_PROCESSING"
+            stats_dir = outdir / "stats"
+            config_dir = outdir / "config"
+            stats_dir.mkdir(parents=True)
+            config_dir.mkdir()
+            (config_dir / "expect_id_barcode.tsv").write_text(
+                "wellID\tumi_barcodes\tinternal_barcodes\n"
+                "A1\tAAAA\tCCCC\n"
+                "P1A01\tGGGG\tTTTT\n",
+                encoding="utf-8",
+            )
+            (stats_dir / "sample.stats.tsv").write_text(
+                "wellID\tinternal_reads\tumi_reads\tall_reads\tMappingRatio\t"
+                "Intron_Exon_genes\tIntron_Exon_umis\n"
+                "A1\t1000\t1000\t2000\t0.8\t150\t200\n"
+                "P1A01\t900\t900\t1800\t0.7\t140\t190\n",
+                encoding="utf-8",
+            )
+
+            report_path = generate_multi_report(
+                "sample",
+                str(outdir),
+                {
+                    "project": "sample",
+                    "out_dir": str(outdir),
+                    "sample": {"sample_type": "custom"},
+                    "reference": {},
+                },
+            )
+            html = report_path.read_text(encoding="utf-8")
+            self.assertNotIn('id="plate-plot"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

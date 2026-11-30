@@ -6,7 +6,10 @@ enabling real-time correction of sequencing reads during processing for
 single-cell RNA sequencing data.
 """
 
+import json
+import os
 import sys
+import tempfile
 try:
     import pysam
 except ImportError:
@@ -14,11 +17,31 @@ except ImportError:
 
 try:
     from mfsflow.scripts.barcode_corrector import BarcodeCorrection, correct_read_barcode, load_bc_map, load_id_map
+    from mfsflow.scripts.read_utils import is_pair_representative
 except ImportError:
     from barcode_corrector import BarcodeCorrection, correct_read_barcode, load_bc_map, load_id_map
+    from read_utils import is_pair_representative
 
 
-def get_or_apply_correction(read, bc_map, id_map, internal_bcs):
+def _write_json_atomic(path, payload):
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{os.path.basename(path)}.",
+        suffix=".tmp",
+        dir=directory,
+    )
+    os.close(fd)
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+def get_or_apply_correction(read, bc_map, id_map, internal_bcs, skip_unassigned_adjustment=False):
     # Fetch each tag once. This function runs for every BAM record in the
     # streaming Mapping path, so has_tag()+get_tag() pairs add measurable C
     # extension overhead on large libraries.
@@ -26,7 +49,13 @@ def get_or_apply_correction(read, bc_map, id_map, internal_bcs):
         corrected_bc = read.get_tag("CC")
         well_id = read.get_tag("CB")
     except KeyError:
-        return correct_read_barcode(read, bc_map, id_map, internal_bcs)
+        return correct_read_barcode(
+            read,
+            bc_map,
+            id_map,
+            internal_bcs,
+            skip_unassigned_adjustment=skip_unassigned_adjustment,
+        )
     try:
         raw_bc = read.get_tag("CR")
     except KeyError:
@@ -38,7 +67,13 @@ def get_or_apply_correction(read, bc_map, id_map, internal_bcs):
             well_id=well_id,
             is_internal=corrected_bc in internal_bcs,
         )
-    return correct_read_barcode(read, bc_map, id_map, internal_bcs)
+    return correct_read_barcode(
+        read,
+        bc_map,
+        id_map,
+        internal_bcs,
+        skip_unassigned_adjustment=skip_unassigned_adjustment,
+    )
 
 def main():
     if pysam is None:
@@ -50,6 +85,8 @@ def main():
     parser.add_argument('--binning', required=True, help="Barcode binning file")
     parser.add_argument('--idmap', required=True, help="ID map file")
     parser.add_argument('--type', choices=['umi', 'internal'], required=True, help="Output type filter")
+    parser.add_argument('--drop-unassigned', action='store_true', help="Drop reads without a matched well_id")
+    parser.add_argument('--unused-stats-out', default=None, help="Optional JSON path to record dropped Unused BC pair counts")
     parser.add_argument('bam_files', nargs='*', default=['-'], help="Input BAM files")
     args = parser.parse_args()
 
@@ -57,6 +94,7 @@ def main():
     bc_map = load_bc_map(args.binning)
     id_map, internal_bcs = load_id_map(args.idmap, strict=True)
     target_type = args.type
+    drop_unassigned = bool(args.drop_unassigned)
 
     # Open Output (Standard Output) - initialized on first file
     outfile = None
@@ -64,6 +102,7 @@ def main():
     input_reads = 0
     output_reads = 0
     filtered_reads = 0
+    unused_bc_reads = 0
     broken_pipe = False
 
     try:
@@ -96,7 +135,19 @@ def main():
                 for read in infile:
                     input_reads += 1
                     try:
-                        correction = get_or_apply_correction(read, bc_map, id_map, internal_bcs)
+                        correction = get_or_apply_correction(
+                            read,
+                            bc_map,
+                            id_map,
+                            internal_bcs,
+                            skip_unassigned_adjustment=drop_unassigned,
+                        )
+                        if drop_unassigned and (correction is None or not correction.well_id):
+                            filtered_reads += 1
+                            if is_pair_representative(read):
+                                unused_bc_reads += 1
+                            continue
+
                         if correction is None:
                             if target_type == 'umi':
                                 outfile.write(read)
@@ -140,6 +191,9 @@ def main():
                     broken_pipe = True
                 else:
                     raise
+
+    if args.unused_stats_out and not broken_pipe:
+        _write_json_atomic(args.unused_stats_out, {"unused_bc_reads": unused_bc_reads})
 
     sys.stderr.write(
         f"stream_corrector summary: input={input_reads}, output={output_reads}, "

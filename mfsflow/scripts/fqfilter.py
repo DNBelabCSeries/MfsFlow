@@ -140,7 +140,15 @@ def iter_synchronized_fastq(handles, sources=None):
                 f"FASTQ mate count mismatch at record {record_number}; "
                 f"ended: {', '.join(exhausted)}; still has data: {', '.join(remaining)}"
             )
-        if len(records) > 1:
+        if len(records) == 2:
+            id1 = _canonical_fastq_read_id(records[0][0])
+            id2 = _canonical_fastq_read_id(records[1][0])
+            if id1 != id2:
+                raise ValueError(
+                    f"FASTQ mate ID mismatch at record {record_number}: "
+                    f"{id1.decode('ascii', errors='replace')}, {id2.decode('ascii', errors='replace')}"
+                )
+        elif len(records) > 2:
             read_ids = [_canonical_fastq_read_id(record[0]) for record in records]
             if len(set(read_ids)) != 1:
                 labels = [read_id.decode('ascii', errors='replace') for read_id in read_ids]
@@ -148,6 +156,24 @@ def iter_synchronized_fastq(handles, sources=None):
                     f"FASTQ mate ID mismatch at record {record_number}: {', '.join(labels)}"
                 )
         yield records
+
+
+def rollup_q30_totals(q30_stats):
+    """Aggregate combined BC/UMI/cDNA Q30 totals from per-mate metrics."""
+    combined = dict(q30_stats)
+    for category in ("BC", "UMI", "cDNA"):
+        total_bases = 0
+        q30_bases = 0
+        found = False
+        suffix = f"_{category}"
+        for metric, (m_total, m_q30) in q30_stats.items():
+            if metric.startswith("R") and metric.endswith(suffix):
+                total_bases += m_total
+                q30_bases += m_q30
+                found = True
+        if found:
+            combined[category] = (total_bases, q30_bases)
+    return combined
 
 def main():
     import pysam
@@ -346,7 +372,12 @@ def main():
             "CL": "python3 fqfilter.py " + " ".join(sys.argv[1:]),
         }],
     }
-    bam_out = pysam.AlignmentFile(out_bam, "wb", header=bam_header)
+    try:
+        bam_out = pysam.AlignmentFile(
+            out_bam, "wb", header=bam_header, format_options=[b"level=1"]
+        )
+    except (TypeError, ValueError):
+        bam_out = pysam.AlignmentFile(out_bam, "wb", header=bam_header)
 
     total = 0
     filtered = 0
@@ -397,9 +428,6 @@ def main():
             add_q30(f"{read_label}_BC", bc_q)
             add_q30(f"{read_label}_UMI", umi_q)
             add_q30(f"{read_label}_cDNA", c1_q)
-            add_q30("BC", bc_q)
-            add_q30("UMI", umi_q)
-            add_q30("cDNA", c1_q)
 
             final_bc += bc
             final_bc_q += bc_q
@@ -443,7 +471,7 @@ def main():
             a.flag = flag
             if seq:
                 a.query_sequence = seq.decode('ascii')
-                a.query_qualities = [b - 33 for b in qual]
+                a.query_qualities = pysam.qualitystring_to_array(qual.decode('ascii'))
             a.set_tag("CR", bc_str, "Z")
             a.set_tag("UR", umi_str, "Z")
             a.set_tag("CY", bc_q_str, "Z")
@@ -513,10 +541,11 @@ def main():
         for bc, count in bc_stats.items():
             f.write(f"{bc.decode('ascii')}\t{count}\n")
 
+    q30_output = rollup_q30_totals(q30_stats)
     with open(out_q30_stats, 'w') as f:
         f.write("metric\ttotal_bases\tq30_bases\n")
-        for metric in sorted(q30_stats):
-            total_bases, q30_bases = q30_stats[metric]
+        for metric in sorted(q30_output):
+            total_bases, q30_bases = q30_output[metric]
             f.write(f"{metric}\t{total_bases}\t{q30_bases}\n")
 
 if __name__ == "__main__":

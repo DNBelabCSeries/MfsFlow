@@ -9,6 +9,8 @@ RNA sequencing data processing.
 
 import sys
 import os
+import glob
+import shutil
 import subprocess
 import gzip
 import tempfile
@@ -34,6 +36,7 @@ try:
         load_pass1_read_bundle,
         load_pass1_umi_bundle,
         open_pass1_store,
+        partition_contiguous_references,
         pass1_barcode_workloads,
         pass1_barcodes,
         resolve_worker_count,
@@ -54,6 +57,7 @@ except ImportError:
         load_pass1_read_bundle,
         load_pass1_umi_bundle,
         open_pass1_store,
+        partition_contiguous_references,
         pass1_barcode_workloads,
         pass1_barcodes,
         resolve_worker_count,
@@ -72,6 +76,102 @@ def _as_bool(value, default=False):
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "y", "on"}
     return bool(value)
+
+
+def _bam_sort_order(bam_file):
+    """Return the BAM header sort order, or ``None`` when it is unavailable."""
+    try:
+        with pysam.AlignmentFile(bam_file, "rb", check_sq=False) as bam:
+            header = bam.header.to_dict()
+        return str((header.get("HD") or {}).get("SO") or "").strip().lower() or None
+    except Exception:
+        return None
+
+
+def _samtools_available(samtools_exec):
+    if not samtools_exec:
+        return False
+    return (
+        os.path.isfile(str(samtools_exec)) and os.access(str(samtools_exec), os.X_OK)
+    ) or bool(shutil.which(str(samtools_exec)))
+
+
+def _index_bam(bam_file, samtools_exec, threads):
+    """Build a .bai index using multi-threaded samtools when available."""
+    index_threads = max(1, int(threads))
+    if _samtools_available(samtools_exec):
+        try:
+            subprocess.check_call(
+                [str(samtools_exec), "index", "-@", str(index_threads), bam_file]
+            )
+            return
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            print(f"samtools index failed ({exc}); falling back to pysam.index.")
+    pysam.index(bam_file)
+
+
+def _prepare_indexed_bam(bam_file, samtools_exec, threads, tmp_root=None):
+    """Return an indexed BAM, sorting an unsorted input into a temporary file.
+
+    STAR and featureCounts normally preserve input order, so the GeneTagged BAM
+    is explicitly marked ``SO:unsorted``.  Avoid treating that expected state
+    as an indexing error; retain the index-first fallback for headers that are
+    missing or claim coordinate order but are inconsistent in practice.
+    """
+    bai_path = bam_file + ".bai"
+    if os.path.exists(bai_path):
+        return bam_file, None
+
+    sort_order = _bam_sort_order(bam_file)
+    needs_sort = sort_order not in (None, "", "coordinate")
+    if needs_sort:
+        print(
+            f"BAM {bam_file} is not coordinate-sorted (SO:{sort_order}); "
+            "sorting to a temporary BAM for parallel access."
+        )
+    else:
+        print(f"Indexing BAM {bam_file} for parallel processing...")
+        try:
+            _index_bam(bam_file, samtools_exec, threads)
+            return bam_file, None
+        except Exception as exc:
+            print(
+                f"BAM indexing failed ({exc}); sorting to a temporary BAM "
+                "for parallel access."
+            )
+
+    temp_dir = os.fspath(tmp_root) if tmp_root else os.path.dirname(os.path.abspath(bam_file))
+    os.makedirs(temp_dir, exist_ok=True)
+    temp_sorted_bam = bam_file + ".temp_sorted.bam"
+    sort_tmp_prefix = os.path.join(
+        temp_dir, f".{os.path.basename(bam_file)}.sort_tmp.{os.getpid()}"
+    )
+    sort_cmd = [
+        samtools_exec,
+        "sort",
+        "-@",
+        str(threads),
+        "-l",
+        "1",
+        "-T",
+        sort_tmp_prefix,
+        "-o",
+        temp_sorted_bam,
+        bam_file,
+    ]
+    try:
+        subprocess.check_call(sort_cmd)
+        print("Indexing temporary sorted BAM...")
+        _index_bam(temp_sorted_bam, samtools_exec, threads)
+    except Exception:
+        for leftover in (temp_sorted_bam, temp_sorted_bam + ".bai"):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+        for spill in glob.glob(sort_tmp_prefix + "*"):
+            if os.path.exists(spill):
+                os.remove(spill)
+        raise
+    return temp_sorted_bam, temp_sorted_bam
 
 
 def _write_json_atomic(path, payload):
@@ -304,6 +404,125 @@ def write_corrected_bam_single_pass(input_bam, out_bam, correction_map, ham_dist
         if os.path.exists(temporary_path):
             os.unlink(temporary_path)
 
+
+_UB_CORRECTION_MAP = None
+
+
+def _write_corrected_bam_slice(args):
+    """Worker writing UB-corrected records for a contiguous reference slice."""
+    input_bam, refs, chunk_bam, ham_dist, io_threads = args
+    correction_map = _UB_CORRECTION_MAP
+    with pysam.AlignmentFile(input_bam, "rb", threads=io_threads) as infile:
+        with pysam.AlignmentFile(chunk_bam, "wb", template=infile, threads=io_threads) as outfile:
+            for ref in refs:
+                iterator = infile.fetch("*") if ref == "__UNMAPPED__" else infile.fetch(ref)
+                for read in iterator:
+                    final_umi, keep_ub = resolve_corrected_umi(read, correction_map, ham_dist)
+                    if final_umi is None:
+                        outfile.write(read)
+                        continue
+                    if keep_ub:
+                        read.set_tag("UB", final_umi)
+                    else:
+                        read.set_tag("UB", None)
+                    outfile.write(read)
+    return chunk_bam
+
+
+def write_corrected_bam_parallel(
+    input_bam,
+    out_bam,
+    correction_map,
+    ham_dist,
+    threads,
+    samtools_exec,
+    tmp_root=None,
+    performance_opts=None,
+):
+    """Write UB-corrected BAM in parallel across contiguous reference slices."""
+    global _UB_CORRECTION_MAP
+    threads = max(1, int(threads))
+    can_fork = False
+    try:
+        can_fork = "fork" in multiprocessing.get_all_start_methods()
+    except (AttributeError, RuntimeError):
+        can_fork = False
+
+    if (
+        threads <= 1
+        or not can_fork
+        or not os.path.exists(input_bam + ".bai")
+        or not _samtools_available(samtools_exec)
+    ):
+        return write_corrected_bam_single_pass(
+            input_bam, out_bam, correction_map, ham_dist, threads
+        )
+
+    with pysam.AlignmentFile(input_bam, "rb") as bam:
+        references = list(bam.references)
+        mapped_counts = {stat.contig: stat.mapped for stat in bam.get_index_statistics()}
+
+    if not references:
+        return write_corrected_bam_single_pass(
+            input_bam, out_bam, correction_map, ham_dist, threads
+        )
+
+    worker_count = resolve_worker_count(threads, len(references) + 1, performance_opts)
+    if worker_count <= 1:
+        return write_corrected_bam_single_pass(
+            input_bam, out_bam, correction_map, ham_dist, threads
+        )
+
+    ref_slices = partition_contiguous_references(references, mapped_counts, max(1, worker_count - 1))
+    ref_slices.append(["__UNMAPPED__"])
+
+    output_dir = os.path.dirname(os.path.abspath(out_bam)) or "."
+    os.makedirs(output_dir, exist_ok=True)
+    scratch_dir = os.fspath(tmp_root) if tmp_root else output_dir
+    os.makedirs(scratch_dir, exist_ok=True)
+
+    io_threads = max(1, threads // (2 * len(ref_slices)))
+    chunk_bams = []
+    for idx in range(len(ref_slices)):
+        fd, chunk_path = tempfile.mkstemp(
+            prefix=f".{os.path.basename(out_bam)}.slice_{idx:03d}.",
+            suffix=".bam",
+            dir=scratch_dir,
+        )
+        os.close(fd)
+        os.unlink(chunk_path)
+        chunk_bams.append(chunk_path)
+
+    fd, staged_out = tempfile.mkstemp(
+        prefix=f".{os.path.basename(out_bam)}.",
+        suffix=".tmp.bam",
+        dir=output_dir,
+    )
+    os.close(fd)
+    os.unlink(staged_out)
+
+    ctx = multiprocessing.get_context("fork")
+    _UB_CORRECTION_MAP = correction_map
+    try:
+        tasks = [
+            (input_bam, refs, chunk_path, ham_dist, io_threads)
+            for refs, chunk_path in zip(ref_slices, chunk_bams)
+        ]
+        with ctx.Pool(processes=min(worker_count, len(tasks))) as pool:
+            pool.map(_write_corrected_bam_slice, tasks)
+
+        subprocess.check_call(
+            [str(samtools_exec), "cat", "-o", staged_out] + chunk_bams
+        )
+        os.replace(staged_out, out_bam)
+    finally:
+        _UB_CORRECTION_MAP = None
+        for chunk_path in chunk_bams:
+            if os.path.exists(chunk_path):
+                os.remove(chunk_path)
+        if os.path.exists(staged_out):
+            os.remove(staged_out)
+
 def natural_sort_key(s):
     """
     Key for natural sorting (e.g., A2 < A10).
@@ -466,7 +685,7 @@ def write_sparse_matrix(counts_dict, gene_list, gene_names_map, barcode_list, ou
 
         # Write all three files completely before publishing any of them. This
         # prevents an interrupted run from leaving a valid-looking partial MEX.
-        with gzip.open(temporary_paths["matrix"], "wt") as f:
+        with gzip.open(temporary_paths["matrix"], "wt", compresslevel=1) as f:
             f.write("%%MatrixMarket matrix coordinate integer general\n")
             f.write("%\n")
             f.write(f"{len(gene_list)} {len(barcode_list)} {nnz}\n")
@@ -480,11 +699,11 @@ def write_sparse_matrix(counts_dict, gene_list, gene_names_map, barcode_list, ou
             if lines:
                 f.write("".join(lines))
 
-        with gzip.open(temporary_paths["barcodes"], "wt") as f:
+        with gzip.open(temporary_paths["barcodes"], "wt", compresslevel=1) as f:
             for bc in barcode_list:
                 f.write(f"{bc}\n")
 
-        with gzip.open(temporary_paths["features"], "wt") as f:
+        with gzip.open(temporary_paths["features"], "wt", compresslevel=1) as f:
             for g_id in gene_list:
                 g_name = gene_names_map.get(g_id, g_id)
                 f.write(f"{g_id}\t{g_name}\tGene Expression\n")
@@ -558,28 +777,14 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
     temp_sorted_bam = None
     pass1_store_conn = None
     pass1_store_path = None
+    performance_opts = config.get("performance_opts", {}) or {}
     indexing_started = time.perf_counter()
-    try:
-        if not os.path.exists(bam_file + ".bai"):
-            print(f"Indexing BAM {bam_file} for parallel processing...")
-            pysam.index(bam_file)
-    except Exception as e:
-        print(f"BAM Indexing failed ({e}). Assuming BAM is not coordinate sorted.")
-        print(f"Sorting input BAM to temporary file using {threads} threads...")
-        temp_sorted_bam = bam_file + ".temp_sorted.bam"
-        sort_cmd = [samtools_exec, "sort", "-@", str(threads), "-o", temp_sorted_bam, bam_file]
-        try:
-            subprocess.check_call(sort_cmd)
-            print("Indexing temporary sorted BAM...")
-            pysam.index(temp_sorted_bam)
-        except Exception:
-            # The outer finally only runs once the second try block is entered,
-            # so clean up the partial temp BAM here before propagating.
-            for leftover in (temp_sorted_bam, temp_sorted_bam + ".bai"):
-                if os.path.exists(leftover):
-                    os.remove(leftover)
-            raise
-        bam_file = temp_sorted_bam
+    bam_file, temp_sorted_bam = _prepare_indexed_bam(
+        bam_file,
+        samtools_exec,
+        threads,
+        tmp_root=performance_opts.get("tmp_root"),
+    )
     log_phase("prepare indexed BAM", indexing_started)
 
     try:
@@ -588,7 +793,6 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
             references = list(b.references)
             mapped_counts = {stat.contig: stat.mapped for stat in b.get_index_statistics()}
 
-        performance_opts = config.get("performance_opts", {}) or {}
         worker_count = resolve_worker_count(
             threads,
             len(references) or 1,
@@ -813,22 +1017,40 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
         if make_ub_bam and not make_sorted_bam:
             if not out_bam:
                 out_bam = os.path.join(out_dir, f"{project}.filtered.Aligned.GeneTagged.UBcorrected.bam")
-            print(f"Writing UB-corrected BAM in a single pass ({threads} threads for BAM IO)...")
+            print(f"Writing UB-corrected BAM ({threads} threads)...")
             ub_started = time.perf_counter()
-            write_corrected_bam_single_pass(bam_file, out_bam, correction_map, ham_dist, threads)
+            write_corrected_bam_parallel(
+                bam_file,
+                out_bam,
+                correction_map,
+                ham_dist,
+                threads,
+                samtools_exec,
+                tmp_root=performance_opts.get("tmp_root"),
+                performance_opts=performance_opts,
+            )
             log_phase("write UB-corrected BAM", ub_started)
             log_phase("DGE total", analysis_started)
             return
 
         # Input BAM is coordinate-sorted here either because it already had a
         # valid index or because we created a temporary sorted copy above, so a
-        # single-pass write preserves sorted order without per-chrom chunk BAMs.
-        print(f"Writing UB-corrected sorted BAM in a single pass ({threads} threads for BAM IO)...")
+        # slice-parallel write + samtools cat preserves sorted order.
+        print(f"Writing UB-corrected sorted BAM ({threads} threads)...")
         ub_started = time.perf_counter()
-        write_corrected_bam_single_pass(bam_file, out_bam, correction_map, ham_dist, threads)
+        write_corrected_bam_parallel(
+            bam_file,
+            out_bam,
+            correction_map,
+            ham_dist,
+            threads,
+            samtools_exec,
+            tmp_root=performance_opts.get("tmp_root"),
+            performance_opts=performance_opts,
+        )
 
         print("Indexing Final BAM...")
-        pysam.index(out_bam)
+        _index_bam(out_bam, samtools_exec, threads)
         log_phase("write/index UB-corrected BAM", ub_started)
         log_phase("DGE total", analysis_started)
         

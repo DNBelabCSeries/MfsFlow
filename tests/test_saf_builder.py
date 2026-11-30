@@ -67,6 +67,52 @@ class SafBuilderTests(unittest.TestCase):
             gene, category = _best_intron_assignment("chr1", [(124, 130)], 1, True, index, starts)
             self.assertEqual((gene, category), (None, "Intergenic"))
 
+            # Multi-block read and tie-breaking -> Ambiguity
+            with tempfile.TemporaryDirectory() as tmpdir2:
+                saf2 = os.path.join(tmpdir2, "tie.saf")
+                with open(saf2, "w") as f:
+                    f.write("GeneID\tChr\tStart\tEnd\tStrand\n")
+                    f.write("geneA__INTRON__\tchr1\t100\t150\t+\n")
+                    f.write("geneB__INTRON__\tchr1\t100\t150\t+\n")
+                index2, starts2 = load_saf_interval_index(saf2)
+                self.assertEqual(
+                    _best_intron_assignment("chr1", [(109, 120), (129, 140)], 1, False, index2, starts2),
+                    (None, "Ambiguity"),
+                )
+
+            # Duplicate intron tuple in same bin must not double-count overlap
+            dup_index = {
+                ("chr1", "+", 0): [(100, 150, "geneA"), (100, 150, "geneA"), (100, 130, "geneB")]
+            }
+            self.assertEqual(
+                _best_intron_assignment("chr1", [(100, 140)], 1, False, dup_index, {}),
+                ("geneA", "Intron"),
+            )
+
+    def test_exon_extension_with_bisect_respects_buffer_and_neighbors(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gtf = os.path.join(tmpdir, "genes.gtf")
+            with open(gtf, "w") as f:
+                f.write('chr1\tT\texon\t100\t200\t.\t+\t.\tgene_id "genePlus"; gene_name "P";\n')
+                f.write('chr1\tT\texon\t250\t300\t.\t+\t.\tgene_id "geneNext"; gene_name "N";\n')
+                f.write('chr1\tT\texon\t500\t600\t.\t-\t.\tgene_id "geneMinus"; gene_name "M";\n')
+                f.write('chr1\tT\texon\t100\t450\t.\t-\t.\tgene_id "genePrev"; gene_name "R";\n')
+
+            saf, _ = parse_gtf_and_create_saf(
+                gtf,
+                os.path.join(tmpdir, "ext"),
+                exon_extension=True,
+                extension_length=100,
+                buffer_length=20,
+            )
+            with open(saf) as f:
+                rows = [line.strip().split("\t") for line in f if not line.startswith("GeneID")]
+            exons = {row[0]: (int(row[2]), int(row[3])) for row in rows if "__INTRON__" not in row[0]}
+            # genePlus: dist = 250 - 200 = 50 -> ext = 50 - 20 = 30 -> (100, 230)
+            self.assertEqual(exons["genePlus"], (100, 230))
+            # geneMinus: dist = 500 - 450 = 50 -> ext = 50 - 20 = 30 -> (470, 600)
+            self.assertEqual(exons["geneMinus"], (470, 600))
+
 
 if __name__ == "__main__":
     unittest.main()

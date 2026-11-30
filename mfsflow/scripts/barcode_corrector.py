@@ -66,7 +66,7 @@ def load_id_map(id_map_file, strict=False):
     return id_map, internal_bcs
 
 
-def correct_read_barcode(read, bc_map, id_map, internal_bcs):
+def correct_read_barcode(read, bc_map, id_map, internal_bcs, skip_unassigned_adjustment=False):
     try:
         value = read.get_tag("CR")
     except KeyError:
@@ -78,10 +78,19 @@ def correct_read_barcode(read, bc_map, id_map, internal_bcs):
 
     corrected_bc = bc_map.get(raw_bc, raw_bc)
     is_internal = corrected_bc in internal_bcs
+    well_id = id_map.get(corrected_bc) if id_map else None
+
+    if skip_unassigned_adjustment and not well_id:
+        return BarcodeCorrection(
+            raw_bc=raw_bc,
+            corrected_bc=corrected_bc,
+            well_id=None,
+            is_internal=is_internal,
+        )
+
     _adjust_read_sequence(read, is_internal)
 
     read.set_tag("CR", raw_bc)
-    well_id = id_map.get(corrected_bc) if id_map else None
 
     if well_id:
         read.set_tag("CC", corrected_bc)

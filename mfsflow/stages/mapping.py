@@ -37,6 +37,21 @@ def _clear_previous_mapping_outputs(runtime):
     if removed:
         log_info(f"Removed {removed} stale Mapping artifact(s) before rerun.")
 
+    performance_opts = (getattr(runtime, "config", None) or {}).get("performance_opts") or {}
+    stream_val = performance_opts.get("stream_bc_correction")
+    stream_enabled = (
+        stream_val.strip().lower() in {"1", "true", "yes", "y", "on"}
+        if isinstance(stream_val, str)
+        else bool(stream_val)
+    )
+    if stream_enabled:
+        unused_stats = os.path.join(
+            runtime.analysis_dir, "stats", f"{runtime.project}.unused_bc_stats.json"
+        )
+        if os.path.isfile(unused_stats) or os.path.islink(unused_stats):
+            os.unlink(unused_stats)
+            log_info(f"Removed stale streaming Mapping artifact before rerun: {unused_stats}")
+
 
 def _filtering_manifest_bams(runtime):
     """Return validated Filtering BAM paths, including an earlier tmp root."""

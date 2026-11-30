@@ -328,6 +328,48 @@ def balance_reference_chunks(references, mapped_counts, worker_count):
     return [chunk for chunk in chunks if chunk]
 
 
+def partition_contiguous_references(references, mapped_counts, worker_count):
+    """Partition references into contiguous slices preserving header order.
+
+    Used by parallel BAM writers so slices can be concatenated directly with
+    ``samtools cat`` while preserving coordinate sort order.
+    """
+    references = list(references)
+    if not references:
+        return []
+    worker_count = max(1, min(int(worker_count), len(references)))
+    if worker_count == 1:
+        return [references]
+
+    weights = [max(1, int(mapped_counts.get(ref, 0))) for ref in references]
+    total_weight = sum(weights)
+    target_per_slice = total_weight / float(worker_count)
+
+    slices = []
+    current_slice = []
+    current_weight = 0
+    remaining_weight = total_weight
+
+    for idx, (ref, weight) in enumerate(zip(references, weights)):
+        current_slice.append(ref)
+        current_weight += weight
+        remaining_weight -= weight
+        remaining_refs = len(references) - idx - 1
+        remaining_slices = worker_count - len(slices) - 1
+
+        if remaining_slices > 0 and remaining_refs >= remaining_slices:
+            if current_weight >= target_per_slice or remaining_refs == remaining_slices:
+                slices.append(current_slice)
+                current_slice = []
+                current_weight = 0
+                if remaining_slices > 0:
+                    target_per_slice = remaining_weight / float(remaining_slices)
+
+    if current_slice:
+        slices.append(current_slice)
+    return slices
+
+
 def summarize_exon_intron_counts(exon_counts, intron_counts):
     """Build per-cell totals matching the historical stats table semantics."""
     exon_counts = exon_counts or {}

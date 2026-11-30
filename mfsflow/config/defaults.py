@@ -70,6 +70,9 @@ DEFAULT_CONFIG = {
         # Parallel pre-correction lets STAR consume corrected BAM chunks
         # directly instead of waiting on one Python streaming producer.
         "stream_bc_correction": False,
+        # Opt in to dropping unassigned reads before Mapping while preserving
+        # their pair count for Unused BC stats.
+        "drop_unassigned_bc": False,
         # Process independent Internal/UMI featureCounts BAMs concurrently.
         "parallel_counting_postprocess": True,
         "tmp_root": None,

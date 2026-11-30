@@ -9,6 +9,7 @@ from mfsflow.scripts.fqfilter import (
     hamming_distance,
     iter_synchronized_fastq,
     parse_definition,
+    rollup_q30_totals,
 )
 
 
@@ -66,6 +67,22 @@ class FqfilterLogicTests(unittest.TestCase):
         r2 = io.BytesIO(b"@other/2\nACGT\n+\nIIII\n")
         with self.assertRaisesRegex(ValueError, "FASTQ mate ID mismatch"):
             list(iter_synchronized_fastq([r1, r2], ["R1.fastq", "R2.fastq"]))
+
+    def test_rollup_q30_totals_sums_mate_categories(self):
+        stats = {
+            "R1": (100, 90),
+            "R2": (100, 80),
+            "R1_BC": (20, 18),
+            "R2_BC": (20, 16),
+            "R1_UMI": (10, 9),
+            "R2_UMI": (0, 0),
+            "R1_cDNA": (70, 63),
+            "R2_cDNA": (80, 64),
+        }
+        rolled = rollup_q30_totals(stats)
+        self.assertEqual(rolled["BC"], (40, 34))
+        self.assertEqual(rolled["UMI"], (10, 9))
+        self.assertEqual(rolled["cDNA"], (150, 127))
 
 
 if __name__ == "__main__":

@@ -9,17 +9,19 @@ for downstream mapping.
 
 import glob
 import gzip
+import json
 import math
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 
 from mfsflow import pipeline_modules
 from mfsflow.bootstrap import run_barcode_discovery
 from mfsflow.config import persist_run_config
 from mfsflow.logging_utils import log_info
-from mfsflow.path_layout import barcode_dir, config_dir
+from mfsflow.path_layout import barcode_dir, config_dir, stats_dir
 
 
 def _wait_for_process_slot(processes, log_path, stage_name):
@@ -88,6 +90,7 @@ def _clear_previous_filtering_outputs(runtime):
     candidates = [
         os.path.join(runtime.analysis_dir, f"{project}.BCstats.txt"),
         os.path.join(runtime.analysis_dir, "stats", f"{project}.q30_stats.tsv"),
+        os.path.join(runtime.analysis_dir, "stats", f"{project}.unused_bc_stats.json"),
         os.path.join(runtime.analysis_dir, f"{project}.filtered.tagged.umi.unmapped.bam"),
         os.path.join(runtime.analysis_dir, f"{project}.filtered.tagged.internal.unmapped.bam"),
     ]
@@ -356,8 +359,12 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                 int_chunks = list(raw_chunks)
         else:
             log_info("Correcting BC Tags")
+            drop_unassigned_bc = _config_bool(
+                config.get("performance_opts", {}).get("drop_unassigned_bc"),
+            )
             with timer.section("Filtering: correct BC tags", f"chunks={len(chunk_suffixes)}"):
                 correct_processes = []
+                chunk_unused_paths = []
                 max_correct_jobs = max(1, min(len(chunk_suffixes), max(1, num_threads)))
                 try:
                     for suffix in chunk_suffixes:
@@ -382,6 +389,14 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                             bc_bin_for_correction,
                             expect_id_barcode_file,
                         ]
+                        if drop_unassigned_bc:
+                            chunk_unused_path = os.path.join(
+                                tmp_merge_path, f"{project}{suffix}.unused_bc.json"
+                            )
+                            if os.path.exists(chunk_unused_path):
+                                os.remove(chunk_unused_path)
+                            chunk_unused_paths.append(chunk_unused_path)
+                            cmd_args.extend(["--drop-unassigned", "--unused-stats-out", chunk_unused_path])
                         correct_processes.append(
                             subprocess.Popen(
                                 cmd_args,
@@ -401,6 +416,35 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                             proc.terminate()
                     for proc in correct_processes:
                         proc.wait()
+
+                if drop_unassigned_bc:
+                    total_unused_bc = 0
+                    for chunk_unused_path in chunk_unused_paths:
+                        if os.path.isfile(chunk_unused_path):
+                            with open(chunk_unused_path, "r", encoding="utf-8") as handle:
+                                payload = json.load(handle)
+                            total_unused_bc += int(payload.get("unused_bc_reads", 0))
+                            os.remove(chunk_unused_path)
+                    unused_stats_dir = stats_dir(analysis_dir)
+                    os.makedirs(unused_stats_dir, exist_ok=True)
+                    unused_stats_path = os.path.join(unused_stats_dir, f"{project}.unused_bc_stats.json")
+                    fd, tmp_unused_path = tempfile.mkstemp(
+                        prefix=f".{project}.unused_bc.",
+                        suffix=".tmp",
+                        dir=unused_stats_dir,
+                    )
+                    os.close(fd)
+                    try:
+                        with open(tmp_unused_path, "w", encoding="utf-8") as handle:
+                            json.dump({"unused_bc_reads": total_unused_bc}, handle)
+                        os.replace(tmp_unused_path, unused_stats_path)
+                    finally:
+                        if os.path.exists(tmp_unused_path):
+                            os.unlink(tmp_unused_path)
+                    log_info(
+                        f"Dropped {total_unused_bc} unassigned-BC read pair(s) before Mapping "
+                        f"(recorded in {unused_stats_path})."
+                    )
 
                 for suffix in chunk_suffixes:
                     raw_bam = os.path.join(tmp_merge_path, f"{project}{suffix}.raw.tagged.bam")

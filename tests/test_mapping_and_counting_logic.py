@@ -15,10 +15,20 @@ from mfsflow.scripts.mapping_analysis import (
     run_star_pipe,
     setup_gtf,
 )
-from mfsflow.scripts.dge_utils import balance_reference_chunks, summarize_exon_intron_counts
+from mfsflow.scripts.dge_utils import (
+    balance_reference_chunks,
+    partition_contiguous_references,
+    summarize_exon_intron_counts,
+)
+from mfsflow.scripts.dge_analysis import (
+    _index_bam,
+    _prepare_indexed_bam,
+    write_corrected_bam_parallel,
+)
 from mfsflow.scripts.read_utils import is_pair_representative
 from mfsflow.scripts.run_featurecounts import (
     _config_bool,
+    _load_prefiltered_unused_bc_reads,
     build_featurecounts_cmd,
     normalize_read_category,
     resolve_counting_strand_modes,
@@ -445,6 +455,161 @@ class MappingAndCountingLogicTests(unittest.TestCase):
         line = "q1\t64\tchr1\t1\t255\t50M\t*\t0\t0\tACGT\tFFFF"
         update_read_stats(stats, line, "Exon", "UMI")
         self.assertEqual(1, stats["__NO_CB__"]["Unused BC"])
+
+    def test_load_prefiltered_unused_bc_reads(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            stats_path = os.path.join(tmpdir, "stats", "sample.unused_bc_stats.json")
+            os.makedirs(os.path.dirname(stats_path))
+            with open(stats_path, "w", encoding="utf-8") as handle:
+                json.dump({"unused_bc_reads": 12345}, handle)
+            self.assertEqual(_load_prefiltered_unused_bc_reads(tmpdir, "sample"), 12345)
+            self.assertEqual(_load_prefiltered_unused_bc_reads(tmpdir, "other"), 0)
+
+    def test_build_mapping_producer_supports_drop_unassigned_flags(self):
+        command, label = build_mapping_producer(
+            ["chunk.raw.tagged.bam"],
+            True,
+            "umi",
+            "python3",
+            "stream_corrector.py",
+            "binning.tsv",
+            "ids.tsv",
+            "samtools",
+            drop_unassigned=True,
+            unused_stats_out="/tmp/unused.json",
+        )
+        self.assertEqual(label, "stream_corrector")
+        self.assertIn("--drop-unassigned", command)
+        self.assertIn("--unused-stats-out", command)
+        self.assertIn("/tmp/unused.json", command)
+
+    def test_partition_contiguous_references_preserves_order(self):
+        refs = ["chr1", "chr2", "chr3", "chr4", "chr5"]
+        counts = {"chr1": 500, "chr2": 500, "chr3": 100, "chr4": 100, "chr5": 100}
+        slices = partition_contiguous_references(refs, counts, 3)
+        self.assertEqual([c for s in slices for c in s], refs)
+        self.assertEqual(len(slices), 3)
+
+    def test_index_bam_uses_multithreaded_samtools_when_available(self):
+        with mock.patch(
+            "mfsflow.scripts.dge_analysis._samtools_available",
+            return_value=True,
+        ), mock.patch(
+            "mfsflow.scripts.dge_analysis.subprocess.check_call",
+        ) as check_call:
+            _index_bam("test.bam", "samtools", 16)
+            check_call.assert_called_once_with(["samtools", "index", "-@", "16", "test.bam"])
+
+    def test_prepare_indexed_bam_uses_level1_and_tmp_root(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bam_path = os.path.join(tmpdir, "in.bam")
+            tmp_root = os.path.join(tmpdir, "fast_tmp")
+            with open(bam_path, "wb") as handle:
+                handle.write(b"BAM")
+            with mock.patch(
+                "mfsflow.scripts.dge_analysis._bam_sort_order",
+                return_value="unsorted",
+            ), mock.patch(
+                "mfsflow.scripts.dge_analysis.subprocess.check_call",
+            ) as check_call, mock.patch(
+                "mfsflow.scripts.dge_analysis._index_bam",
+            ) as index_bam:
+                sorted_bam, temp_path = _prepare_indexed_bam(
+                    bam_path, "samtools", 8, tmp_root=tmp_root
+                )
+            self.assertEqual(sorted_bam, bam_path + ".temp_sorted.bam")
+            self.assertEqual(temp_path, sorted_bam)
+            sort_cmd = check_call.call_args.args[0]
+            self.assertIn("-l", sort_cmd)
+            self.assertEqual(sort_cmd[sort_cmd.index("-l") + 1], "1")
+            t_arg = sort_cmd[sort_cmd.index("-T") + 1]
+            self.assertTrue(t_arg.startswith(tmp_root))
+            index_bam.assert_called_once_with(sorted_bam, "samtools", 8)
+
+    def test_write_corrected_bam_parallel_falls_back_when_single_thread(self):
+        with mock.patch(
+            "mfsflow.scripts.dge_analysis.write_corrected_bam_single_pass",
+        ) as single_pass:
+            write_corrected_bam_parallel(
+                "in.bam", "out.bam", {}, 1, 1, "samtools"
+            )
+            single_pass.assert_called_once_with("in.bam", "out.bam", {}, 1, 1)
+
+    def test_write_corrected_bam_parallel_invokes_samtools_cat_without_threads_flag(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            in_bam = os.path.join(tmpdir, "in.bam")
+            out_bam = os.path.join(tmpdir, "out.bam")
+            with open(in_bam, "wb") as handle:
+                handle.write(b"BAM")
+            with open(in_bam + ".bai", "wb") as handle:
+                handle.write(b"BAI")
+
+            fake_bam = mock.MagicMock()
+            fake_bam.__enter__.return_value = fake_bam
+            fake_bam.references = ["chr1", "chr2"]
+            fake_bam.get_index_statistics.return_value = [
+                SimpleNamespace(contig="chr1", mapped=10),
+                SimpleNamespace(contig="chr2", mapped=10),
+            ]
+            fake_pysam = SimpleNamespace(AlignmentFile=mock.Mock(return_value=fake_bam))
+            fake_pool = mock.MagicMock()
+            fake_pool.__enter__.return_value = fake_pool
+            fake_ctx = SimpleNamespace(Pool=mock.Mock(return_value=fake_pool))
+
+            def fake_check_call(cmd):
+                out_idx = cmd.index("-o") + 1
+                with open(cmd[out_idx], "wb") as handle:
+                    handle.write(b"CAT")
+
+            with mock.patch.dict("sys.modules", {"pysam": fake_pysam}), \
+                 mock.patch("mfsflow.scripts.dge_analysis.pysam", fake_pysam, create=True), \
+                 mock.patch("mfsflow.scripts.dge_analysis._samtools_available", return_value=True), \
+                 mock.patch("mfsflow.scripts.dge_analysis.multiprocessing.get_all_start_methods", return_value=["fork"]), \
+                 mock.patch("mfsflow.scripts.dge_analysis.multiprocessing.get_context", return_value=fake_ctx), \
+                 mock.patch("mfsflow.scripts.dge_analysis.subprocess.check_call", side_effect=fake_check_call) as check_call:
+                write_corrected_bam_parallel(
+                    in_bam, out_bam, {}, 1, 4, "samtools", tmp_root=tmpdir
+                )
+
+            cat_cmd = check_call.call_args.args[0]
+            self.assertEqual(cat_cmd[:3], ["samtools", "cat", "-o"])
+            self.assertNotIn("-@", cat_cmd)
+
+    def test_determine_target_read_length_forwards_drop_unassigned(self):
+        from mfsflow.scripts.mapping_analysis import determine_target_read_length
+
+        with mock.patch(
+            "mfsflow.scripts.mapping_analysis.get_stream_corrected_read_length",
+            return_value=90,
+        ) as get_len:
+            result = determine_target_read_length(
+                ["raw.bam"],
+                "umi",
+                True,
+                "binning.txt",
+                "ids.tsv",
+                "samtools",
+                drop_unassigned=True,
+            )
+            self.assertEqual(result, 90)
+            get_len.assert_called_once_with(
+                ["raw.bam"],
+                "binning.txt",
+                "ids.tsv",
+                "umi",
+                drop_unassigned=True,
+            )
+
+    def test_samtools_cat_invocations_do_not_pass_threads_flag(self):
+        import inspect
+        import mfsflow.scripts.run_featurecounts as rf
+        import mfsflow.scripts.dge_analysis as da
+
+        for module in (rf, da):
+            src = inspect.getsource(module)
+            for line in src.splitlines():
+                if "'cat'" in line or '"cat"' in line:
+                    self.assertNotIn("-@", line, msg=f"Found unsupported -@ with samtools cat: {line}")
 
 
 if __name__ == "__main__":

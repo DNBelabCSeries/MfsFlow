@@ -142,6 +142,28 @@ class BarcodeCorrectorTests(unittest.TestCase):
         self.assertNotIn("CC", read.tags)
         self.assertNotIn("CB", read.tags)
 
+    def test_skip_unassigned_adjustment_leaves_unassigned_read_untouched(self):
+        read = FakeRead(
+            flag=77,
+            seq="AAACCCCC",
+            qual=[30, 31, 32, 33, 34, 35, 36, 37],
+            tags={"CR": "xxxx", "UR": "UMI", "UY": "III"},
+        )
+
+        correction = correct_read_barcode(
+            read,
+            bc_map={},
+            id_map={"CCCC": "P1A1"},
+            internal_bcs=set(),
+            skip_unassigned_adjustment=True,
+        )
+
+        self.assertIsNone(correction.well_id)
+        self.assertEqual(read.query_sequence, "AAACCCCC")
+        self.assertEqual(read.query_qualities, [30, 31, 32, 33, 34, 35, 36, 37])
+        self.assertNotIn("CC", read.tags)
+        self.assertNotIn("CB", read.tags)
+
 
 if __name__ == "__main__":
     unittest.main()

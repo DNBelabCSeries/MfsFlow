@@ -85,6 +85,25 @@ class StreamCorrectorTests(unittest.TestCase):
         self.assertEqual(read.tags["CC"], "RAWBC")
         self.assertEqual(read.tags["CB"], "P1A1")
 
+    def test_skip_unassigned_adjustment_in_stream_corrector(self):
+        read = FakeRead(
+            flag=77,
+            seq="AAACCCCC",
+            qual=[30, 31, 32, 33, 34, 35, 36, 37],
+            tags={"CR": "UNMAPPED_BC", "UR": "UMI", "UY": "III"},
+        )
+
+        correction = get_or_apply_correction(
+            read,
+            {},
+            {"VALID": "P1A1"},
+            set(),
+            skip_unassigned_adjustment=True,
+        )
+
+        self.assertIsNone(correction.well_id)
+        self.assertEqual(read.query_sequence, "AAACCCCC")
+
 
 if __name__ == "__main__":
     unittest.main()

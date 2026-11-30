@@ -7,6 +7,7 @@ expression quantification, including count matrix generation and
 statistical analysis for single-cell RNA sequencing data.
 """
 
+import bisect
 import sys
 import os
 import subprocess
@@ -383,24 +384,30 @@ def _disjoin_gene_bodies(genes):
         by_locus[(data["chrom"], data["strand"])].append((min(starts), max(ends), gene_id))
 
     unique_segments = collections.defaultdict(list)
-    for (chrom, strand), bodies in by_locus.items():
-        breakpoints = set()
-        for start, end, _gene_id in bodies:
-            breakpoints.add(start)
-            breakpoints.add(end + 1)
-        ordered = sorted(breakpoints)
-        for left, right_next in zip(ordered, ordered[1:]):
-            seg_start = left
-            seg_end = right_next - 1
-            if seg_start > seg_end:
-                continue
-            covering = [
-                gene_id
-                for body_start, body_end, gene_id in bodies
-                if body_start <= seg_start and seg_end <= body_end
-            ]
-            if len(covering) == 1:
-                unique_segments[covering[0]].append((seg_start, seg_end))
+    for (_chrom, _strand), bodies in by_locus.items():
+        events = []
+        for start, end, gene_id in bodies:
+            events.append((start, 1, gene_id))
+            events.append((end + 1, -1, gene_id))
+        events.sort(key=lambda item: item[0])
+
+        active = set()
+        idx = 0
+        n_events = len(events)
+        while idx < n_events:
+            coord = events[idx][0]
+            while idx < n_events and events[idx][0] == coord:
+                _, delta, gene_id = events[idx]
+                if delta > 0:
+                    active.add(gene_id)
+                else:
+                    active.discard(gene_id)
+                idx += 1
+            if idx < n_events and len(active) == 1:
+                next_coord = events[idx][0]
+                if coord <= next_coord - 1:
+                    only_gene = next(iter(active))
+                    unique_segments[only_gene].append((coord, next_coord - 1))
     return {gene_id: _merge_intervals(parts) for gene_id, parts in unique_segments.items()}
 
 
@@ -488,14 +495,20 @@ def parse_gtf_and_create_saf(gtf_file, out_prefix, valid_chroms=None, exon_exten
                 all_exons_by_strand[(data['chrom'], data['strand'])].append((e_start, e_end))
 
         all_merged_exons = {}
+        all_merged_bounds = {}
         for locus, e_list in all_exons_by_strand.items():
-            all_merged_exons[locus] = _merge_intervals(e_list)
+            merged_exons = _merge_intervals(e_list)
+            all_merged_exons[locus] = merged_exons
+            all_merged_bounds[locus] = (
+                [ge_start for ge_start, _ in merged_exons],
+                [ge_end for _, ge_end in merged_exons],
+            )
 
         for gene_id, data in genes.items():
             if not data['exons']: continue
             chrom = data['chrom']
             strand = data['strand']
-            global_exons = all_merged_exons[(chrom, strand)]
+            global_starts, global_ends = all_merged_bounds[(chrom, strand)]
             exons = data['exons']
 
             if strand == '+':
@@ -504,11 +517,8 @@ def parse_gtf_and_create_saf(gtf_file, out_prefix, valid_chroms=None, exon_exten
                 e_start, e_end = exons[target_idx]
 
                 # Find the closest downstream exon across all genes
-                next_start = None
-                for (ge_start, ge_end) in global_exons:
-                    if ge_start > e_end:
-                        next_start = ge_start
-                        break
+                ds_idx = bisect.bisect_right(global_starts, e_end)
+                next_start = global_starts[ds_idx] if ds_idx < len(global_starts) else None
 
                 if next_start is not None:
                     dist = next_start - e_end
@@ -527,12 +537,9 @@ def parse_gtf_and_create_saf(gtf_file, out_prefix, valid_chroms=None, exon_exten
                 target_idx = min(range(len(exons)), key=lambda i: exons[i][0])
                 e_start, e_end = exons[target_idx]
 
-                # Find the closest upstream exon across all genes (reverse sorted)
-                prev_end = None
-                for (ge_start, ge_end) in reversed(global_exons):
-                    if ge_end < e_start:
-                        prev_end = ge_end
-                        break
+                # Find the closest upstream exon across all genes
+                us_idx = bisect.bisect_left(global_ends, e_start) - 1
+                prev_end = global_ends[us_idx] if us_idx >= 0 else None
 
                 if prev_end is not None:
                     dist = e_start - prev_end
@@ -824,8 +831,8 @@ def load_saf_interval_index(saf_file):
                 for bin_id in range(first_bin, last_bin + 1):
                     index[(chrom, strand, bin_id)].append((start, end, gene_id))
 
-    for values in index.values():
-        values.sort()
+    for key in list(index.keys()):
+        index[key] = sorted(set(index[key]))
     return dict(index), {}
 
 
@@ -903,26 +910,64 @@ def _candidate_introns(chrom, strand_mode, is_reverse, intron_index):
 
 
 def _best_intron_assignment(chrom, blocks, strand_mode, is_reverse, intron_index, intron_starts):
-    overlaps = collections.defaultdict(int)
-    seen = set()
-    for chrom_strand in _candidate_introns(chrom, strand_mode, is_reverse, intron_index):
-        for block_start, block_end in blocks:
-            first_bin = block_start // _INTRON_BIN_SIZE
-            last_bin = (block_end - 1) // _INTRON_BIN_SIZE
-            for bin_id in range(first_bin, last_bin + 1):
-                key = (chrom_strand[0], chrom_strand[1], bin_id)
-                for intron_start, intron_end, gene_id in intron_index.get(key, ()):
-                    interval_key = (chrom_strand[0], chrom_strand[1], intron_start, intron_end, gene_id, block_start, block_end)
-                    if interval_key in seen:
-                        continue
-                    seen.add(interval_key)
+    if not blocks:
+        return None, "Intergenic"
+
+    overlaps = {}
+    candidate_strands = _candidate_introns(chrom, strand_mode, is_reverse, intron_index)
+    if len(blocks) == 1:
+        block_start, block_end = blocks[0]
+        first_bin = block_start // _INTRON_BIN_SIZE
+        last_bin = (block_end - 1) // _INTRON_BIN_SIZE
+        if first_bin == last_bin:
+            seen = None
+            for chrom_name, strand_name in candidate_strands:
+                entries = intron_index.get((chrom_name, strand_name, first_bin), ())
+                if len(entries) > 1 and seen is None:
+                    seen = set()
+                for intron_start, intron_end, gene_id in entries:
+                    if seen is not None:
+                        interval_key = (chrom_name, strand_name, intron_start, intron_end, gene_id)
+                        if interval_key in seen:
+                            continue
+                        seen.add(interval_key)
                     ov = min(block_end, intron_end) - max(block_start, intron_start)
                     if ov > 0:
-                        overlaps[gene_id] += ov
+                        overlaps[gene_id] = overlaps.get(gene_id, 0) + ov
+        else:
+            seen = set()
+            for chrom_name, strand_name in candidate_strands:
+                for bin_id in range(first_bin, last_bin + 1):
+                    for intron_start, intron_end, gene_id in intron_index.get((chrom_name, strand_name, bin_id), ()):
+                        interval_key = (chrom_name, strand_name, intron_start, intron_end, gene_id)
+                        if interval_key in seen:
+                            continue
+                        seen.add(interval_key)
+                        ov = min(block_end, intron_end) - max(block_start, intron_start)
+                        if ov > 0:
+                            overlaps[gene_id] = overlaps.get(gene_id, 0) + ov
+    else:
+        seen = set()
+        for chrom_name, strand_name in candidate_strands:
+            for block_start, block_end in blocks:
+                first_bin = block_start // _INTRON_BIN_SIZE
+                last_bin = (block_end - 1) // _INTRON_BIN_SIZE
+                for bin_id in range(first_bin, last_bin + 1):
+                    for intron_start, intron_end, gene_id in intron_index.get((chrom_name, strand_name, bin_id), ()):
+                        interval_key = (chrom_name, strand_name, intron_start, intron_end, gene_id, block_start, block_end)
+                        if interval_key in seen:
+                            continue
+                        seen.add(interval_key)
+                        ov = min(block_end, intron_end) - max(block_start, intron_start)
+                        if ov > 0:
+                            overlaps[gene_id] = overlaps.get(gene_id, 0) + ov
+
     if not overlaps:
         return None, "Intergenic"
+    if len(overlaps) == 1:
+        return next(iter(overlaps)), "Intron"
     ranked = sorted(overlaps.items(), key=lambda item: (-item[1], item[0]))
-    if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+    if ranked[0][1] == ranked[1][1]:
         return None, "Ambiguity"
     return ranked[0][0], "Intron"
 
@@ -1072,6 +1117,19 @@ def process_bam_and_calculate_stats(
     intron_index = intron_index or {}
     intron_starts = intron_starts or {}
 
+    cov_prefix = f"{coverage_sample_seed}|{source_label or ''}|".encode("utf-8", errors="ignore")
+    cov_sample_all = coverage_sample_fraction >= 1.0
+    cov_sample_none = coverage_sample_fraction <= 0.0
+
+    def _sample_cov(read_name):
+        if cov_sample_all:
+            return True
+        if cov_sample_none:
+            return False
+        key = cov_prefix + (read_name or "").encode("utf-8", errors="ignore")
+        value = int.from_bytes(hashlib.blake2b(key, digest_size=8).digest(), "big")
+        return (value / float(1 << 64)) < coverage_sample_fraction
+
     def update_coverage(read_obj, gene_models, cov_arr):
         if not collect_coverage or not gene_models: return False
         if isinstance(read_obj, str):
@@ -1080,14 +1138,14 @@ def process_bam_and_calculate_stats(
             parts = read_obj.split('\t')
             if len(parts) < 6 or parts[2] == "*" or parts[5] == "*":
                 return False
-            if not should_sample_for_coverage(parts[0], coverage_sample_fraction, coverage_sample_seed, source_label):
+            if not _sample_cov(parts[0]):
                 return False
             chrom = parts[2]
             blocks = _sam_line_blocks_1based_half_open(parts)
         else:
             if not should_count_read(read_obj) or read_obj.is_unmapped:
                 return False
-            if not should_sample_for_coverage(read_obj.query_name, coverage_sample_fraction, coverage_sample_seed, source_label):
+            if not _sample_cov(read_obj.query_name):
                 return False
             chrom = read_obj.reference_name
             blocks = _pysam_blocks_1based_half_open(read_obj)
@@ -1139,7 +1197,12 @@ def process_bam_and_calculate_stats(
         # Input is likely name sorted from featureCounts
         with pysam.AlignmentFile(input_bam, "rb", threads=int(threads)) as f_in:
             if output_handle is None:
-                f_out_ctx = pysam.AlignmentFile(out_bam, "wb", template=f_in, threads=int(threads))
+                try:
+                    f_out_ctx = pysam.AlignmentFile(
+                        out_bam, "wb", template=f_in, threads=int(threads), format_options=[b"level=1"]
+                    )
+                except (TypeError, ValueError):
+                    f_out_ctx = pysam.AlignmentFile(out_bam, "wb", template=f_in, threads=int(threads))
             else:
                 f_out_ctx = None
             f_out = output_handle if output_handle is not None else f_out_ctx
@@ -1152,25 +1215,39 @@ def process_bam_and_calculate_stats(
                     category = "Intergenic"
                     final_read = read
 
-                    tag_values = {}
-                    xt_values = []
-                    for tag, value in read.get_tags():
-                        if tag == "XT":
-                            xt_values.append(value)
-                        elif tag in _COUNT_TAGS and tag not in tag_values:
-                            tag_values[tag] = value
+                    try:
+                        xt_val = read.get_tag("XT")
+                    except KeyError:
+                        xt_values = ()
+                    else:
+                        if not xt_val or "__INTRON__" in xt_val:
+                            xt_values = [v for t, v in read.get_tags() if t == "XT"]
+                        else:
+                            xt_values = (xt_val,)
 
                     gene_id, re_tag, assigned_category = choose_assignment_from_xt(xt_values)
-                    final_gene_id = gene_id or tag_values.get('GX')
+                    try:
+                        cb_val = read.get_tag("CB")
+                    except KeyError:
+                        cb_val = None
+
                     if gene_id:
+                        final_gene_id = gene_id
                         final_read.set_tag('GX', gene_id)
                         final_read.set_tag('RE', re_tag)
                         category = assigned_category
 
                     else:
+                        try:
+                            final_gene_id = read.get_tag("GX")
+                        except KeyError:
+                            final_gene_id = None
                         # Unassigned
                         status = "Unassigned"
-                        xs_val = tag_values.get('XS')
+                        try:
+                            xs_val = read.get_tag("XS")
+                        except KeyError:
+                            xs_val = None
                         if xs_val is not None:
                             if "Unassigned_" in xs_val:
                                 status = xs_val.replace("Unassigned_", "")
@@ -1219,7 +1296,7 @@ def process_bam_and_calculate_stats(
                             final_read,
                             category,
                             source_label,
-                            tag_values.get('CB'),
+                            cb_val,
                         )
                         if collect_coverage and update_coverage(final_read, gene_models, cov_arr):
                             cov_count += 1
@@ -1621,6 +1698,19 @@ def split_bam_smartseq3(bam_file, threads, samtools_exec):
 
     return internal_bam, umi_bam
 
+def _load_prefiltered_unused_bc_reads(out_dir, project):
+    """Load pre-Mapping dropped Unused BC pair counts, if recorded."""
+    stats_path = os.path.join(stats_dir(out_dir), f"{project}.unused_bc_stats.json")
+    if not os.path.isfile(stats_path):
+        return 0
+    try:
+        with open(stats_path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        return max(0, int(payload.get("unused_bc_reads", 0)))
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -1860,8 +1950,6 @@ def main():
                     [
                         samtools_exec,
                         "cat",
-                        "-@",
-                        str(max(1, num_threads)),
                         "-o",
                         staged_final_bam,
                     ] + processed_bams
@@ -1940,8 +2028,8 @@ def main():
             if len(bams_to_merge) == 1:
                 os.replace(bams_to_merge[0], staged_final_bam)
             else:
-                print(f"Merging BAMs with {num_threads} threads...")
-                cmd = [samtools_exec, 'cat', '-@', str(num_threads), '-o', staged_final_bam] + bams_to_merge
+                print("Merging BAMs with samtools cat...")
+                cmd = [samtools_exec, 'cat', '-o', staged_final_bam] + bams_to_merge
                 subprocess.check_call(cmd)
                 for b in bams_to_merge:
                     if os.path.exists(b):
@@ -1955,6 +2043,10 @@ def main():
     cleanup_featurecounts_intermediates([umi_bam, internal_bam])
 
     # Save Stats
+    prefiltered_unused = _load_prefiltered_unused_bc_reads(out_dir, project)
+    if prefiltered_unused > 0:
+        total_read_stats["__NO_CB__"]["Unused BC"] += prefiltered_unused
+
     stats_out = os.path.join(stats_dir(out_dir), f"{project}.read_stats.json")
     if not os.path.exists(os.path.dirname(stats_out)):
         os.makedirs(os.path.dirname(stats_out))

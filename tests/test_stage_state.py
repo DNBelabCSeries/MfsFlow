@@ -388,6 +388,46 @@ class StageStateTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "corrupt or unreadable"):
                     _validate_gzip(path, "matrix", full_check=True)
 
+    def test_streaming_unused_bc_stats_belongs_to_mapping_manifest_and_validates(self):
+        from types import SimpleNamespace
+        from mfsflow.stage_state import record_stage_success, validate_stage_manifest, stage_artifacts
+        from mfsflow.stages import FILTERING, MAPPING
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = os.path.join(tmpdir, "XPRESS_PROCESSING")
+            tmp_dir = os.path.join(out_dir, "intermediate", "tmp_merge")
+            stats_root = os.path.join(out_dir, "stats")
+            os.makedirs(tmp_dir)
+            os.makedirs(stats_root)
+            umi_bam = os.path.join(out_dir, "sample.filtered.tagged.umi.Aligned.out.bam")
+            unused_stats = os.path.join(stats_root, "sample.unused_bc_stats.json")
+            with open(umi_bam, "wb") as handle:
+                handle.write(b"BAM")
+            with open(unused_stats, "w", encoding="utf-8") as handle:
+                handle.write('{"unused_bc_reads": 1200}')
+
+            runtime = SimpleNamespace(
+                project="sample",
+                out_dir=out_dir,
+                tmp_merge_path=tmp_dir,
+                tools=SimpleNamespace(samtools=None),
+                config={
+                    "performance_opts": {
+                        "stream_bc_correction": True,
+                        "drop_unassigned_bc": True,
+                    }
+                },
+            )
+            self.assertNotIn(unused_stats, stage_artifacts(runtime, FILTERING))
+            self.assertIn(unused_stats, stage_artifacts(runtime, MAPPING))
+
+            with mock.patch("mfsflow.stage_state._quickcheck_bams"):
+                record_stage_success(runtime, MAPPING)
+                validate_stage_manifest(runtime, MAPPING)
+                os.unlink(unused_stats)
+                with self.assertRaisesRegex(RuntimeError, "missing or empty"):
+                    validate_stage_manifest(runtime, MAPPING)
+
 
 if __name__ == "__main__":
     unittest.main()

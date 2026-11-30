@@ -583,9 +583,32 @@ def _load_expected_barcode_rows(sample_outdir):
     return rows
 
 
+_PLATE_WELL_RE = re.compile(r"^(?:P(\d+))?([A-P])(0?[1-9]|1\d|2[0-4])$")
+
+
+def _parse_plate_well_id(well_id):
+    m = _PLATE_WELL_RE.match(str(well_id or "").strip().upper())
+    if not m:
+        return None
+    return (m.group(1) or "1", m.group(2), int(m.group(3)))
+
+
 def _well_plate_id(well_id):
-    m = re.match(r"^P(\d+)[A-P]\d+$", str(well_id or "").strip())
-    return m.group(1) if m else ""
+    parsed = _parse_plate_well_id(well_id)
+    return parsed[0] if parsed else ""
+
+
+def _is_plate_layout_custom(sample_outdir):
+    rows = _load_expected_barcode_rows(sample_outdir)
+    if not rows:
+        return False
+    seen_coords = set()
+    for row in rows:
+        coord = _parse_plate_well_id(row.get("wellID"))
+        if coord is None or coord in seen_coords:
+            return False
+        seen_coords.add(coord)
+    return True
 
 
 def _process_barcode_report_data(sample_outdir, combined_context, config):
@@ -941,16 +964,20 @@ def _select_report_template(sample_type, sample_outdir, template_dir, config=Non
     elif sample_type in ("auto", "manual"):
         report_mode = sample_type
     elif sample_type == "custom":
-        # Custom barcode sets use the manual-layout template, but retain their
-        # own mode in the report context so labels and output filenames do not
-        # incorrectly say "Manual samples".
+        # Custom barcode sets retain their own mode in the report context so
+        # labels and output filenames do not incorrectly say "Manual samples".
+        # When every custom wellID follows 384-well plate coordinates (e.g.
+        # A1-P24 or P1A1-P1P24), render the plate-heatmap template.
         report_mode = "custom"
     elif sample_type == "discover":
         report_mode = _read_discovered_sample_type(sample_outdir, (config or {}).get("project")) or "auto"
     else:
         report_mode = "manual"
 
-    template_path = template_auto if report_mode == "auto" else template_manual
+    use_auto_template = report_mode == "auto" or (
+        report_mode == "custom" and _is_plate_layout_custom(sample_outdir)
+    )
+    template_path = template_auto if use_auto_template else template_manual
     return template_path, report_mode
 
 

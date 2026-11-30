@@ -18,9 +18,9 @@ import shlex
 import time
 
 try:
-    from mfsflow.path_layout import barcode_dir, load_config
+    from mfsflow.path_layout import barcode_dir, load_config, stats_dir
 except ImportError:
-    from path_layout import barcode_dir, load_config
+    from path_layout import barcode_dir, load_config, stats_dir
 
 def run_cmd(cmd, shell=True):
     print(f"Running: {cmd}")
@@ -61,7 +61,14 @@ def get_bam_read_length(bam_file, samtools, n_reads=1000):
     return lengths.most_common(1)[0][0]
 
 
-def get_stream_corrected_read_length(bam_files, bc_bin_file, expect_id_file, target_type, n_reads=1000):
+def get_stream_corrected_read_length(
+    bam_files,
+    bc_bin_file,
+    expect_id_file,
+    target_type,
+    n_reads=1000,
+    drop_unassigned=False,
+):
     """
     Estimate read length after the same streaming barcode correction used before STAR.
     This preserves STAR sjdbOverhang behavior when raw tagged chunks are streamed
@@ -88,7 +95,15 @@ def get_stream_corrected_read_length(bam_files, bc_bin_file, expect_id_file, tar
             continue
         with bam:
             for read in bam:
-                correction = correct_read_barcode(read, bc_map, id_map, internal_bcs)
+                correction = correct_read_barcode(
+                    read,
+                    bc_map,
+                    id_map,
+                    internal_bcs,
+                    skip_unassigned_adjustment=drop_unassigned,
+                )
+                if drop_unassigned and (correction is None or not correction.well_id):
+                    continue
                 if correction is None:
                     if target_type != "umi":
                         continue
@@ -110,7 +125,15 @@ def get_stream_corrected_read_length(bam_files, bc_bin_file, expect_id_file, tar
     return lengths.most_common(1)[0][0]
 
 
-def determine_target_read_length(bam_files, target_type, streams_raw_chunks, bc_bin_file, expect_id_file, samtools):
+def determine_target_read_length(
+    bam_files,
+    target_type,
+    streams_raw_chunks,
+    bc_bin_file,
+    expect_id_file,
+    samtools,
+    drop_unassigned=False,
+):
     read_len = 0
     if streams_raw_chunks and bam_files:
         read_len = get_stream_corrected_read_length(
@@ -118,6 +141,7 @@ def determine_target_read_length(bam_files, target_type, streams_raw_chunks, bc_
             bc_bin_file,
             expect_id_file,
             target_type,
+            drop_unassigned=drop_unassigned,
         )
     if read_len <= 0 and bam_files:
         read_len = get_bam_read_length(bam_files[0], samtools)
@@ -365,20 +389,25 @@ def build_mapping_producer(
     bc_bin_file,
     expect_id_file,
     samtools,
+    drop_unassigned=False,
+    unused_stats_out=None,
 ):
     """Build the raw-correction or pre-corrected BAM input producer."""
     bam_files = list(bam_files)
     if streams_raw_chunks:
-        return (
-            [
-                python_exec,
-                corrector_script,
-                "--binning", bc_bin_file,
-                "--idmap", expect_id_file,
-                "--type", target_type,
-            ] + bam_files,
-            "stream_corrector",
-        )
+        cmd = [
+            python_exec,
+            corrector_script,
+            "--binning", bc_bin_file,
+            "--idmap", expect_id_file,
+            "--type", target_type,
+        ]
+        if drop_unassigned:
+            cmd.append("--drop-unassigned")
+            if unused_stats_out:
+                cmd.extend(["--unused-stats-out", unused_stats_out])
+        cmd.extend(bam_files)
+        return cmd, "stream_corrector"
 
     # Filtering already split reads into UMI/internal BAMs and assigned CC/CB.
     # Concatenating their BGZF blocks is much cheaper than decoding and
@@ -463,6 +492,13 @@ def main():
     internal_streams_raw_chunks = any(
         os.path.basename(path).endswith(".raw.tagged.bam") for path in internal_bams
     )
+    raw_drop_unassigned = (config.get('performance_opts', {}) or {}).get('drop_unassigned_bc', False)
+    if isinstance(raw_drop_unassigned, str):
+        drop_unassigned_bc = raw_drop_unassigned.strip().lower() in {"1", "true", "yes", "y", "on"}
+    else:
+        drop_unassigned_bc = bool(raw_drop_unassigned)
+    unused_stats_out = os.path.join(stats_dir(out_dir), f"{project}.unused_bc_stats.json")
+
     length_started = time.perf_counter()
     umi_read_len = determine_target_read_length(
         umi_bams,
@@ -471,6 +507,7 @@ def main():
         bc_bin_file,
         expect_id_file,
         samtools,
+        drop_unassigned=drop_unassigned_bc,
     ) if umi_bams else 0
     internal_read_len = determine_target_read_length(
         internal_bams,
@@ -479,6 +516,7 @@ def main():
         bc_bin_file,
         expect_id_file,
         samtools,
+        drop_unassigned=drop_unassigned_bc,
     ) if internal_bams else 0
     print(
         f"Mapping timing: read-length detection ({time.perf_counter() - length_started:.2f}s)",
@@ -532,6 +570,8 @@ def main():
             bc_bin_file,
             expect_id_file,
             samtools,
+            drop_unassigned=drop_unassigned_bc,
+            unused_stats_out=unused_stats_out if drop_unassigned_bc else None,
         )
         
         # STAR Command (Consumer)
@@ -576,6 +616,8 @@ def main():
             bc_bin_file,
             expect_id_file,
             samtools,
+            drop_unassigned=drop_unassigned_bc,
+            unused_stats_out=None,
         )
         
         # STAR Command

@@ -1371,11 +1371,11 @@ ${plotly_loader_tag}
 
     function parsedWells() {
         return stats.map(function(row) {
-            const well = String(row.wellID || '');
-            const m = well.match(/^P(\d+)([A-P])(\d+)$/);
+            const well = String(row.wellID || '').trim();
+            const m = well.toUpperCase().match(/^(?:P(\d+))?([A-P])(0?[1-9]|1\d|2[0-4])$/);
             if (!m) return null;
             const rowIndex = m[2].charCodeAt(0) - 'A'.charCodeAt(0) + 1;
-            return { plate: m[1], row: 17 - rowIndex, rowLabel: m[2], col: Number(m[3]), well: well, raw: row };
+            return { plate: m[1] || '1', row: 17 - rowIndex, rowLabel: m[2], col: Number(m[3]), well: well, raw: row };
         }).filter(Boolean);
     }
     function renderPlatePlot() {
