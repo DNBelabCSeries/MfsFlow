@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MfsFlow 交付目录与输出文件全景指南</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background-color: #f8fafc;
+      color: #1e293b;
+      margin: 0;
+      padding: 32px 24px;
+    }
+    .card {
+      background: #ffffff;
+      border-radius: 18px;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.05);
+      transition: all 0.2s ease-in-out;
+    }
+    .card:hover {
+      box-shadow: 0 8px 22px -3px rgba(0, 0, 0, 0.08);
+    }
+    .tag-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-weight: 700;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .code-block {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 12px;
+      padding: 16px 18px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    .folder-tree ul {
+      list-style-type: none;
+      padding-left: 22px;
+      position: relative;
+    }
+    .folder-tree ul:before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 7px;
+      border-left: 1px dashed #cbd5e1;
+    }
+    .folder-tree li {
+      position: relative;
+      padding: 4px 0;
+      white-space: nowrap;
+    }
+    .folder-tree li:before {
+      content: "";
+      position: absolute;
+      top: 14px;
+      left: -15px;
+      width: 14px;
+      border-bottom: 1px dashed #cbd5e1;
+    }
+  </style>
+</head>
+<body class="min-h-screen">
+  <!-- Ultra-wide responsive container: up to 1680px for wide screens -->
+  <div class="w-full max-w-[96%] xl:max-w-[1520px] 2xl:max-w-[1680px] mx-auto space-y-8">
+
+    <!-- Header / Banner -->
+    <header class="text-center space-y-3 pt-2">
+      <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold border border-blue-200">
+        <span>📦 MfsFlow 数据交付与分析指南</span>
+      </div>
+      <h1 class="text-3xl sm:text-4xl font-extrabold text-slate-800 tracking-tight">输出目录结构、BAM 标签与表达矩阵详解</h1>
+      <p class="text-sm text-slate-500 max-w-4xl mx-auto leading-relaxed">
+        全面解析标准交付目录 <code class="text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded font-mono font-medium">outs/</code> 的文件组织规范、BAM 特征注释标签系统（SAM Tags）以及下游单细胞兼容的 6 维表达矩阵。
+      </p>
+      <div class="flex flex-wrap items-center justify-center gap-3 pt-1 text-xs text-slate-500">
+        <span class="px-3 py-1 rounded-md bg-slate-100 font-medium">兼容 10x Chromium 规范</span>
+        <span class="px-3 py-1 rounded-md bg-slate-100 font-medium">Seurat / Scanpy 一键载入</span>
+        <span class="px-3 py-1 rounded-md bg-slate-100 font-medium">IGV 可视化分析就绪</span>
+        <span class="px-3 py-1 rounded-md bg-slate-100 font-medium">全宽适配无换行</span>
+      </div>
+    </header>
+
+    <!-- Section 1: Directory Tree -->
+    <section class="card p-6 lg:p-8 space-y-5">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div class="flex items-center gap-2">
+          <span class="text-2xl">📂</span>
+          <h2 class="text-lg font-bold text-slate-800">一、交付目录全景架构 (`outs/`)</h2>
+        </div>
+        <span class="text-xs bg-slate-100 text-slate-600 px-3 py-1 rounded-md font-mono">标准产出层级</span>
+      </div>
+
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <!-- Tree View -->
+        <div class="xl:col-span-7 folder-tree bg-slate-50 border border-slate-200 rounded-xl p-5 font-mono text-xs text-slate-700 leading-relaxed overflow-x-auto">
+          <div class="font-bold text-blue-700 text-sm mb-3">📁 outs/ (交付根目录)</div>
+          <ul>
+            <li>
+              <span class="font-bold text-amber-700">📁 bam/</span> <span class="text-slate-400 font-sans ml-2"># 分析就绪的坐标排序 BAM 比对与注释文件</span>
+              <ul>
+                <li>📄 {project}.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam</li>
+                <li>📄 {project}.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam.bai</li>
+              </ul>
+            </li>
+            <li>
+              <span class="font-bold text-emerald-700">📁 expression/</span> <span class="text-slate-400 font-sans ml-2"># 表达量定量矩阵（多口径）</span>
+              <ul>
+                <li>📄 {project}.h5ad <span class="text-emerald-700 font-sans font-semibold text-[11px] ml-1">(AnnData 整合多层对象，含全维度)</span></li>
+                <li>📁 {project}.exon.umi/ <span class="text-slate-400 font-sans text-[11px] ml-1">(标准外显子 UMI 稀疏矩阵三件套)</span></li>
+                <li>📁 {project}.intron.umi/ <span class="text-slate-400 font-sans text-[11px] ml-1">(内含子 UMI 矩阵，用于 RNA 速率)</span></li>
+                <li>📁 {project}.inex.umi/ <span class="text-slate-400 font-sans text-[11px] ml-1">(外显子+内含子联合 UMI 矩阵)</span></li>
+                <li>📁 {project}.exon.read/ <span class="text-slate-400 font-sans text-[11px] ml-1">(外显子原始 Reads 计数矩阵)</span></li>
+                <li>📁 {project}.intron.read/ <span class="text-slate-400 font-sans text-[11px] ml-1">(内含子原始 Reads 计数矩阵)</span></li>
+                <li>📁 {project}.inex.read/ <span class="text-slate-400 font-sans text-[11px] ml-1">(外显子+内含子联合 Reads 计数矩阵)</span></li>
+              </ul>
+            </li>
+            <li>
+              <span class="font-bold text-indigo-700">📁 stats/</span> <span class="text-slate-400 font-sans ml-2"># 测序质量与定量统计 JSON / TSV</span>
+              <ul>
+                <li>📄 {project}.cell_matrix_stats.json <span class="text-slate-400 font-sans text-[11px] ml-1">(孔位基因数/UMI/Reads统计摘要)</span></li>
+                <li>📄 {project}.gene_saturation.json <span class="text-slate-400 font-sans text-[11px] ml-1">(基因与分子测序饱和度频次曲线)</span></li>
+                <li>📄 {project}.gene_coverage.txt <span class="text-slate-400 font-sans text-[11px] ml-1">(基因体 5' 到 3' 均一覆盖度)</span></li>
+                <li>📄 {project}.filtering_stats.tsv <span class="text-slate-400 font-sans text-[11px] ml-1">(过滤阶段 reads 分布与通过率)</span></li>
+              </ul>
+            </li>
+            <li>
+              <span class="font-bold text-slate-700">📁 config/</span> <span class="text-slate-400 font-sans ml-2"># 运行配置与样本映射追溯</span>
+              <ul>
+                <li>📄 run_config.yaml <span class="text-slate-400 font-sans text-[11px] ml-1">(本次运行全参数配置快照)</span></li>
+                <li>📄 expect_id_barcode.tsv <span class="text-slate-400 font-sans text-[11px] ml-1">(最终生效的孔号与条形码映射表)</span></li>
+              </ul>
+            </li>
+            <li>
+              <span class="font-bold text-rose-700">📄 {project}_report.html</span> <span class="text-slate-400 font-sans ml-2"># 交互式 HTML 全套质控与质检评审报告</span>
+            </li>
+          </ul>
+        </div>
+
+        <!-- Quick Summary Cards -->
+        <div class="xl:col-span-5 space-y-4">
+          <div class="p-4 bg-blue-50/70 border border-blue-200/80 rounded-xl space-y-2">
+            <h4 class="text-xs font-bold text-blue-900 flex items-center gap-1.5">
+              <span>🎯</span> 交付给客户/下游的标准路径
+            </h4>
+            <p class="text-xs text-blue-950/80 leading-relaxed">
+              <code>outs/</code> 是专为交付和下游对接设计的干净视图。所有的中间过程临时切片（如分块未比对 BAM、多进程 SQLite 临时库）均保存在中间目录，交付目录只保留经过坐标排序、索引构建、UMI 聚类校正后的最终成果。
+            </p>
+          </div>
+
+          <div class="p-4 bg-emerald-50/70 border border-emerald-200/80 rounded-xl space-y-2">
+            <h4 class="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+              <span>📊</span> 最常用三大核心文件
+            </h4>
+            <ul class="text-xs text-emerald-950/90 list-disc pl-4 space-y-1.5 leading-relaxed">
+              <li><strong>生信分析主矩阵</strong>：<code>outs/expression/{project}.exon.umi/</code> 或 <code>{project}.h5ad</code></li>
+              <li><strong>基因组可视化与溯源</strong>：<code>outs/bam/{project}*.sorted.bam</code></li>
+              <li><strong>项目质量综合评审</strong>：<code>outs/{project}_report.html</code>（直接在浏览器双击查看）</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: BAM and SAM Tags -->
+    <section class="card p-6 lg:p-8 space-y-6">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div class="flex items-center gap-2">
+          <span class="text-2xl">🧬</span>
+          <h2 class="text-lg font-bold text-slate-800">二、BAM 比对文件与核心 TAG 标签全景系统</h2>
+        </div>
+        <span class="text-xs bg-amber-50 text-amber-700 border border-amber-200 px-3 py-1 rounded-md font-semibold">核心生信规范</span>
+      </div>
+
+      <!-- Real BAM Record Visualizer (Horizontal No Wrap) -->
+      <div class="space-y-3">
+        <div class="flex items-center justify-between">
+          <div class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+            <span>🔍</span> 真实项目实测 BAM 比对记录（实测单条 Read 全字段完整解析）：
+          </div>
+          <span class="text-[11px] px-2.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold font-mono">实测真实样本数据</span>
+        </div>
+
+        <!-- Exact User BAM Record -->
+        <div class="code-block text-[11px] overflow-x-auto whitespace-nowrap py-3.5 border border-slate-700">
+          <span class="text-sky-300 font-bold">V350325744L2C003R01900427334</span>&emsp;
+          <span class="text-yellow-300 font-bold">99</span>&emsp;
+          <span class="text-slate-300">chr1</span>&emsp;
+          <span class="text-slate-300">3942814</span>&emsp;
+          <span class="text-emerald-400 font-bold">255</span>&emsp;
+          <span class="text-slate-300">100M</span>&emsp;
+          <span class="text-slate-400">=</span>&emsp;
+          <span class="text-slate-300">3942967</span>&emsp;
+          <span class="text-slate-300">252</span>&emsp;
+          <span class="text-slate-400">TCTAGTACATCTTTCATGTG...</span>&emsp;
+          <span class="text-slate-400">C@B5@DC>A?CDCC...</span>&emsp;
+          <span class="text-slate-300">NH:i:1</span>&emsp;
+          <span class="text-slate-300">HI:i:1</span>&emsp;
+          <span class="text-slate-300">AS:i:193</span>&emsp;
+          <span class="text-slate-300">nM:i:2</span>&emsp;
+          <span class="text-slate-400">CY:Z:ABCFFDDDCFABCFBA@AB,</span>&emsp;
+          <span class="text-slate-300">CR:Z:TGGAGATAACCTTCTCCTTA</span>&emsp;
+          <span class="text-blue-300 font-bold bg-blue-950/70 px-1 py-0.5 rounded">CC:Z:TGGAGATAACCTTCTCCTTA</span>&emsp;
+          <span class="text-amber-300 font-bold bg-amber-950/70 px-1 py-0.5 rounded">CB:Z:P2P24</span>&emsp;
+          <span class="text-rose-300 font-semibold bg-rose-950/70 px-1 py-0.5 rounded">XS:Z:Unassigned_NoFeatures</span>&emsp;
+          <span class="text-purple-300 font-bold bg-purple-950/70 px-1 py-0.5 rounded">GX:Z:ENSMUSG00000102343.1</span>&emsp;
+          <span class="text-pink-300 font-bold bg-pink-950/70 px-1 py-0.5 rounded">GN:Z:Gm37381</span>&emsp;
+          <span class="text-emerald-300 font-bold bg-emerald-950/70 px-1 py-0.5 rounded">RE:Z:N</span>&emsp;
+          <span class="text-cyan-300 font-bold bg-cyan-950/70 px-1 py-0.5 rounded">SR:Z:Internal</span>
+        </div>
+
+        <!-- 3 Key Findings Card from This Record -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+          <div class="p-3.5 bg-blue-50/60 border border-blue-200/80 rounded-xl space-y-1 text-xs">
+            <div class="font-bold text-blue-900 flex items-center gap-1">
+              <span>🧫</span> 孔位归属：Plate 2 孔位 P24
+            </div>
+            <p class="text-slate-600 leading-relaxed text-[11px]">
+              <code>CB:Z:P2P24</code> 指示该 Read 经条形码校验归入 <strong>Plate 2 的 P24 孔</strong>；<code>CR</code> 与 <code>CC</code> 序列完全一致，代表 0 错配完美命中白名单。
+            </p>
+          </div>
+
+          <div class="p-3.5 bg-purple-50/60 border border-purple-200/80 rounded-xl space-y-1 text-xs">
+            <div class="font-bold text-purple-900 flex items-center gap-1">
+              <span>🔄</span> 内含子挽救机制生效 (Intron Rescue)
+            </div>
+            <p class="text-slate-600 leading-relaxed text-[11px]">
+              常规外显子初筛因未落在外显子标记为 <code>XS:Z:Unassigned_NoFeatures</code>；MfsFlow 自动调用内含子索引将其成功挽救为 <strong><code>RE:Z:N</code>（内含子）</strong>，并准确定位到小鼠基因 <code>Gm37381</code> (<code>ENSMUSG00000102343.1</code>)。
+            </p>
+          </div>
+
+          <div class="p-3.5 bg-amber-50/60 border border-amber-200/80 rounded-xl space-y-1 text-xs">
+            <div class="font-bold text-amber-900 flex items-center gap-1">
+              <span>🧬</span> 为什么没有 UMI 标签？
+            </div>
+            <p class="text-slate-600 leading-relaxed text-[11px]">
+              因该 Read 带有 <code>SR:Z:Internal</code>，来自<strong>内部随机引物扩增通道</strong>，天生不携带 UMI（只有 <code>SR:Z:umi</code> 通道才有 <code>UB/UR</code>）。该 Read 将计入 <code>.intron.read</code> 和 <code>.inex.read</code> 矩阵。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tag Detail Table: Wide Layout, No Awkward Wrap -->
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr class="bg-slate-50 text-slate-700 font-bold border-y border-slate-200">
+              <th class="py-3 px-4 whitespace-nowrap w-20">Tag</th>
+              <th class="py-3 px-4 whitespace-nowrap w-24">数据类型</th>
+              <th class="py-3 px-4 whitespace-nowrap w-44">中文含义</th>
+              <th class="py-3 px-4">核心作用与说明</th>
+              <th class="py-3 px-4 whitespace-nowrap w-32">产生步骤</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <!-- Aligner Standard Group -->
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">NH</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">i (Integer)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">比对命中次数</td>
+              <td class="py-2.5 px-4 text-slate-700"><code>NH:i:1</code> 为全基因组唯一比对（Unique Mapping），多重比对被定量过滤。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">STAR 比对</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">HI</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">i (Integer)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">命中序号 (Hit Index)</td>
+              <td class="py-2.5 px-4 text-slate-700"><code>HI:i:1</code> 为主要比对位点（Primary Alignment 序号，从 1 开始）。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">STAR 比对</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">AS</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">i (Integer)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">比对得分 (Alignment Score)</td>
+              <td class="py-2.5 px-4 text-slate-700">STAR 动态规划比对匹配分值，分值越高序列同源性越高。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">STAR 比对</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">nM</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">i (Integer)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">纯错配碱基数 (Mismatches)</td>
+              <td class="py-2.5 px-4 text-slate-700">
+                <code>nM:i:2</code> 为 2 个错配碱基（SNP或测序误差）。<strong>注意：STAR 的 nM 严格排除 InDel</strong>（不同于含 InDel 的大写 NM）。
+              </td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">STAR 比对</td>
+            </tr>
+
+            <!-- Cell Barcode Group -->
+            <tr class="bg-amber-50/20 hover:bg-amber-50/40">
+              <td class="py-2.5 px-4 font-mono font-bold text-amber-700 whitespace-nowrap">CB</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-bold text-slate-800 whitespace-nowrap">孔位 / 细胞标识符</td>
+              <td class="py-2.5 px-4 text-slate-700">标准孔位 ID（如 <code>P2P24</code>、<code>P1A1</code>），作为表达矩阵的列名与分孔依据。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">Barcode 校正</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-blue-600 whitespace-nowrap">CC</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">校正后细胞条形码</td>
+              <td class="py-2.5 px-4 text-slate-700">白名单容错校正后的标准条形码序列。若与 <code>CR</code> 相同则为 0 错配精准命中。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">Barcode 校正</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-600 whitespace-nowrap">CR</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">原始细胞条形码</td>
+              <td class="py-2.5 px-4 text-slate-700">测序仪下机直接测得的原始 Barcode 碱基序列。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">过滤抽提 (fqfilter)</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-600 whitespace-nowrap">CY</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">条形码测序质量值</td>
+              <td class="py-2.5 px-4 text-slate-700">CR 对应的 Phred 测序质量字符，用于过滤低质量条形码。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">过滤抽提 (fqfilter)</td>
+            </tr>
+
+            <!-- Gene Annotation Group -->
+            <tr class="bg-purple-50/20 hover:bg-purple-50/40">
+              <td class="py-2.5 px-4 font-mono font-bold text-purple-700 whitespace-nowrap">GX</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-bold text-slate-800 whitespace-nowrap">比对命中基因 ID</td>
+              <td class="py-2.5 px-4 text-slate-700">参考注释库中的标准基因 ID（如 <code>ENSMUSG...</code>），作为表达矩阵的行索引。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 / 内含子挽救</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-pink-600 whitespace-nowrap">GN</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">基因通用符号 (Symbol)</td>
+              <td class="py-2.5 px-4 text-slate-700">生物学通用基因符号（如 <code>Gm37381</code>、<code>TP53</code>），方便直观检索。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 (featureCounts)</td>
+            </tr>
+            <tr class="bg-rose-50/20 hover:bg-rose-50/40">
+              <td class="py-2.5 px-4 font-mono font-bold text-rose-700 whitespace-nowrap">RE</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String) / A</td>
+              <td class="py-2.5 px-4 font-bold text-slate-800 whitespace-nowrap">基因组功能区分类</td>
+              <td class="py-2.5 px-4 text-slate-700">
+                命中的转录本区域：<span class="tag-badge bg-emerald-100 text-emerald-800 mr-1">E</span>外显子 
+                <span class="tag-badge bg-amber-100 text-amber-800 mr-1">N</span>内含子 
+                <span class="tag-badge bg-slate-200 text-slate-700">I</span>基因间区。
+              </td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 / 内含子挽救</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-rose-600 whitespace-nowrap">XS</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">初筛赋值状态</td>
+              <td class="py-2.5 px-4 text-slate-700">featureCounts 初筛状态（如 <code>Unassigned_NoFeatures</code> 触发内含子挽救；<code>Assigned</code> 命中外显子）。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 (featureCounts)</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-600 whitespace-nowrap">XT</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">原始特征分配名</td>
+              <td class="py-2.5 px-4 text-slate-700">featureCounts 原始分配的特征或基因名称。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 (featureCounts)</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-cyan-700 whitespace-nowrap">SR</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">双通道文库来源</td>
+              <td class="py-2.5 px-4 text-slate-700">文库通道：<code>Internal</code>（内部引物通道，无 UMI）或 <code>umi</code>（末端捕获通道，含 UMI）。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">通道分流</td>
+            </tr>
+
+            <!-- UMI Group (UMI Channel Only) -->
+            <tr class="bg-emerald-50/20 hover:bg-emerald-50/40">
+              <td class="py-2.5 px-4 font-mono font-bold text-emerald-700 whitespace-nowrap">UB</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-bold text-slate-800 whitespace-nowrap">校正后 UMI (分子条形码)</td>
+              <td class="py-2.5 px-4 text-slate-700"><strong>【核心定量标准，仅限 umi 通道】</strong> 图聚类消除 PCR 突变后的真实 UMI，用于分子去重计数。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">表达分析 (dge)</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-600 whitespace-nowrap">UR</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">原始 UMI (分子条形码)</td>
+              <td class="py-2.5 px-4 text-slate-700">测序仪直接测得的未经校正的原始 UMI 序列（仅在 <code>umi</code> 通道存在）。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">过滤抽提 (fqfilter)</td>
+            </tr>
+            <tr class="hover:bg-slate-50">
+              <td class="py-2.5 px-4 font-mono font-bold text-slate-600 whitespace-nowrap">UY</td>
+              <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
+              <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">UMI 测序质量值</td>
+              <td class="py-2.5 px-4 text-slate-700">UR 对应的 Phred 质量字符，用于 UMI 聚类纠错加权。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">过滤抽提 (fqfilter)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section 3: Expression Matrices -->
+    <section class="card p-6 lg:p-8 space-y-6">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div class="flex items-center gap-2">
+          <span class="text-2xl">📊</span>
+          <h2 class="text-lg font-bold text-slate-800">三、表达量矩阵（Matrix）系统详解</h2>
+        </div>
+        <span class="text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-md font-semibold">10x MEX & AnnData H5AD</span>
+      </div>
+
+      <!-- 6 Dimensions Table: Wide Layout, No Awkward Wrap -->
+      <div class="space-y-3">
+        <h3 class="text-sm font-bold text-slate-800">1. 六大细分矩阵维度（涵盖外显子、内含子与全长）</h3>
+        <p class="text-xs text-slate-500">针对不同的科研关注点（常规差异表达、新生转录本速率、文库扩增偏好），流程输出了 6 组完全独立的矩阵：</p>
+        
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-50 text-slate-700 font-bold border-y border-slate-200">
+                <th class="py-3 px-4 whitespace-nowrap w-44">矩阵目录名称</th>
+                <th class="py-3 px-4 whitespace-nowrap w-40">计数区域 (Region)</th>
+                <th class="py-3 px-4 whitespace-nowrap w-48">定量统计口径</th>
+                <th class="py-3 px-4 min-w-[460px]">典型科研与分析应用场景</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              <tr class="bg-emerald-50/30 hover:bg-emerald-50/50">
+                <td class="py-3 px-4 font-mono font-bold text-emerald-800 whitespace-nowrap">.exon.umi</td>
+                <td class="py-3 px-4 font-bold text-slate-800 whitespace-nowrap">外显子 (Exon)</td>
+                <td class="py-3 px-4 text-emerald-700 font-bold whitespace-nowrap">校正后 UMI (真分子数)</td>
+                <td class="py-3 px-4 text-slate-700 leading-relaxed">
+                  <strong class="text-emerald-800">【业界金标准】</strong> 常规单细胞/微孔板转录组分析首选主力矩阵，对标 10x Cell Ranger。彻底消除了 PCR 扩增倍率偏好。
+                </td>
+              </tr>
+              <tr class="hover:bg-slate-50">
+                <td class="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">.intron.umi</td>
+                <td class="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">内含子 (Intron)</td>
+                <td class="py-3 px-4 text-emerald-700 font-medium whitespace-nowrap">校正后 UMI (真分子数)</td>
+                <td class="py-3 px-4 text-slate-700 leading-relaxed">
+                  用于衡量未剪接新生 RNA（Nascent RNA），作为 <strong>RNA 速率（RNA Velocity）</strong> 分析的直接输入。
+                </td>
+              </tr>
+              <tr class="bg-slate-50/50 hover:bg-slate-100/50">
+                <td class="py-3 px-4 font-mono font-semibold text-slate-800 whitespace-nowrap">.inex.umi</td>
+                <td class="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">外显子 + 内含子</td>
+                <td class="py-3 px-4 text-emerald-700 font-medium whitespace-nowrap">校正后 UMI (真分子数)</td>
+                <td class="py-3 px-4 text-slate-700 leading-relaxed">
+                  全转录本分子表达量。在单核转录组（snRNA-seq）分析中能够大幅提升每个细胞检出的有效基因数与分子数。
+                </td>
+              </tr>
+              <tr class="hover:bg-slate-50">
+                <td class="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">.exon.read</td>
+                <td class="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">外显子 (Exon)</td>
+                <td class="py-3 px-4 text-blue-700 font-medium whitespace-nowrap">原始比对 Reads 计数</td>
+                <td class="py-3 px-4 text-slate-700 leading-relaxed">评估外显子区域的 PCR 扩增倍率（Reads / UMI 比例）以及转录本覆盖深度。</td>
+              </tr>
+              <tr class="hover:bg-slate-50">
+                <td class="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">.intron.read</td>
+                <td class="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">内含子 (Intron)</td>
+                <td class="py-3 px-4 text-blue-700 font-medium whitespace-nowrap">原始比对 Reads 计数</td>
+                <td class="py-3 px-4 text-slate-700 leading-relaxed">内含子区域测序深度质控。</td>
+              </tr>
+              <tr class="bg-slate-50/50 hover:bg-slate-100/50">
+                <td class="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">.inex.read</td>
+                <td class="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">外显子 + 内含子</td>
+                <td class="py-3 px-4 text-blue-700 font-medium whitespace-nowrap">原始比对 Reads 计数</td>
+                <td class="py-3 px-4 text-slate-700 leading-relaxed">全转录本原始测序丰度评估，对标传统 Bulk RNA-seq 的 Raw Counts 计数口径。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- MEX Triplet Explanation -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
+        <div class="p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+          <div class="font-bold text-xs text-slate-800 flex items-center gap-1.5">
+            <span>📦</span> 10x 标准 MEX 稀疏矩阵三件套
+          </div>
+          <p class="text-xs text-slate-600 leading-relaxed">
+            每个矩阵目录下都包含完全独立的 3 个 <code>.gz</code> 压缩文件，无任何格式冗余：
+          </p>
+          <ul class="text-xs text-slate-700 space-y-1 pl-4 list-disc">
+            <li><strong>matrix.mtx.gz</strong>：三元组坐标稀疏矩阵（Row=Gene, Col=Well, Val=Count）。</li>
+            <li><strong>features.tsv.gz</strong>：3 列基因注释（Gene_ID \t Gene_Symbol \t Gene Expression）。</li>
+            <li><strong>barcodes.tsv.gz</strong>：单列孔位列表（如 P1A1, P1A2... 与列号一一对应）。</li>
+          </ul>
+        </div>
+
+        <div class="p-5 bg-purple-50/50 border border-purple-100 rounded-xl space-y-2">
+          <div class="font-bold text-xs text-purple-900 flex items-center gap-1.5">
+            <span>🐍</span> AnnData 综合单文件 ({project}.h5ad)
+          </div>
+          <p class="text-xs text-purple-800/80 leading-relaxed">
+            专为 Python 生态（Scanpy, Squidpy）打造的一体化大对象：
+          </p>
+          <ul class="text-xs text-purple-900 space-y-1 pl-4 list-disc">
+            <li><strong>adata.X</strong>：默认挂载 <code>exon_umi</code> 或 <code>inex_umi</code> 核心表达矩阵。</li>
+            <li><strong>adata.layers</strong>：内嵌 <code>exon_read</code>, <code>intron_umi</code> 等多层数据。</li>
+            <li><strong>adata.obs / var</strong>：孔位实验元数据与参考基因组详细注释信息。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Quick Start Code Examples -->
+      <div class="space-y-3 pt-2">
+        <div class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+          <span>💻</span> 下游极速读取代码示例 (One-click Loading)
+        </div>
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+          <!-- Python -->
+          <div class="space-y-1.5">
+            <span class="text-xs font-semibold text-slate-600">Python (Scanpy):</span>
+            <div class="code-block">
+<span class="text-slate-400"># 方式 1: 直接读取 10x 标准 MEX 目录</span>
+<span class="text-purple-400">import</span> scanpy <span class="text-purple-400">as</span> sc
+adata = sc.read_10x_mtx(<span class="text-emerald-300">"outs/expression/project.exon.umi/"</span>)
+
+<span class="text-slate-400"># 方式 2: 一键读取全能 H5AD 单文件（包含所有 layers）</span>
+adata = sc.read_h5ad(<span class="text-emerald-300">"outs/expression/project.h5ad"</span>)
+print(f<span class="text-emerald-300">"Loaded: {adata.n_obs} wells/cells, {adata.n_vars} genes"</span>)
+            </div>
+          </div>
+          <!-- R -->
+          <div class="space-y-1.5">
+            <span class="text-xs font-semibold text-slate-600">R (Seurat):</span>
+            <div class="code-block">
+<span class="text-slate-400"># 直接通过 Seurat 内置函数读取 10x 稀疏矩阵</span>
+<span class="text-purple-400">library</span>(Seurat)
+
+counts &lt;- Read10X(data.dir = <span class="text-emerald-300">"outs/expression/project.exon.umi/"</span>)
+seurat_obj &lt;- CreateSeuratObject(
+  counts = counts, 
+  project = <span class="text-emerald-300">"MfsFlow_Project"</span>,
+  min.cells = 3,
+  min.features = 200
+)
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="text-center text-xs text-slate-400 py-6 border-t border-slate-200">
+      MfsFlow 生信分析流水线规范说明 · 遵循 10x Genomics 与 GATK 规范 · 超宽布局自适应
+    </footer>
+
+  </div>
+</body>
+</html>

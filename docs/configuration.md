@@ -366,6 +366,7 @@ counting_opts:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `performance_opts.stream_bc_correction` | bool | false | Stream barcode correction during Mapping instead of parallel pre-correction during Filtering |
+| `performance_opts.drop_unassigned_bc` | bool | false | If enabled, drop reads without a matched well before STAR and retain their count in Unused BC statistics |
 | `performance_opts.parallel_counting_postprocess` | bool | true | Process independent Internal/UMI featureCounts BAMs concurrently on platforms with `fork`; disable to reduce temporary BAM disk usage |
 | `performance_opts.tmp_root` | string | null | Temporary root directory (e.g., `/dev/shm`) |
 | `performance_opts.tool_cache` | string | null | Writable cache for bundled tools when the installed package is read-only |

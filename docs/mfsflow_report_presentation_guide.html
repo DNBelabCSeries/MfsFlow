@@ -1,0 +1,1331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MfsFlow 网页报告阅读指南</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Fira+Code:wght@400;500;600&display=swap');
+    
+    :root {
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --accent: #0ea5e9;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --slate-dark: #0f172a;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #090d16;
+      color: #f1f5f9;
+      overflow: hidden;
+      margin: 0;
+      padding: 0;
+      height: 100vh;
+      width: 100vw;
+      user-select: none;
+    }
+
+    .slide-viewport {
+      width: 100vw;
+      height: calc(100vh - 64px);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .slide {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(24px) scale(0.985);
+      transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+      overflow-y: auto;
+      padding: 24px 48px 40px 48px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .slide.active {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0) scale(1);
+      z-index: 10;
+    }
+
+    .slide::-webkit-scrollbar {
+      width: 6px;
+    }
+    .slide::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.15);
+      border-radius: 3px;
+    }
+    .slide::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.25);
+    }
+
+    .glass-panel {
+      background: rgba(255, 255, 255, 0.035);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+    }
+
+    .glass-card {
+      background: rgba(30, 41, 59, 0.65);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 14px;
+      transition: all 0.2s ease;
+    }
+
+    .glass-card:hover {
+      border-color: rgba(56, 189, 248, 0.35);
+      background: rgba(30, 41, 59, 0.85);
+      transform: translateY(-2px);
+    }
+
+    .tag-pill {
+      font-family: 'Fira Code', monospace;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+
+    .guide-box {
+      border-left: 3px solid #0ea5e9;
+      background: rgba(14, 165, 233, 0.08);
+      border-radius: 0 12px 12px 0;
+      padding: 12px 16px;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+
+    .alert-box {
+      border-left: 3px solid #f59e0b;
+      background: rgba(245, 158, 11, 0.08);
+      border-radius: 0 12px 12px 0;
+      padding: 12px 16px;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+
+    @media print {
+      body {
+        overflow: visible !important;
+        background: #ffffff !important;
+        color: #0f172a !important;
+        height: auto !important;
+      }
+      .slide-viewport {
+        overflow: visible !important;
+        height: auto !important;
+      }
+      .slide {
+        position: relative !important;
+        opacity: 1 !important;
+        transform: none !important;
+        page-break-after: always !important;
+        padding: 40px !important;
+        height: auto !important;
+        min-height: 100vh !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .glass-panel, .glass-card {
+        background: #f8fafc !important;
+        border: 1px solid #cbd5e1 !important;
+        color: #0f172a !important;
+      }
+      .guide-box {
+        background: #f0f9ff !important;
+        color: #0369a1 !important;
+      }
+      .alert-box {
+        background: #fffbeb !important;
+        color: #b45309 !important;
+      }
+    }
+  </style>
+</head>
+<body class="flex flex-col">
+
+  <!-- Top Navigation & Presentation Toolbar -->
+  <header class="no-print h-16 bg-slate-900/90 backdrop-blur border-b border-slate-800 px-6 flex items-center justify-between shrink-0 z-50">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-blue-600 to-cyan-400 flex items-center justify-center font-black text-white text-sm shadow-lg shadow-blue-500/30">
+        M
+      </div>
+      <div>
+        <div class="font-bold text-sm tracking-tight text-white flex items-center gap-2">
+          <span>MfsFlow 网页报告阅读指南</span>
+          <span class="px-2 py-0.5 rounded text-[10px] bg-blue-500/20 text-blue-400 border border-blue-500/30 font-mono">客户培训专刊</span>
+        </div>
+        <div class="text-[11px] text-slate-400">报告结构 · 指标含义 · 交互说明 · 统计口径</div>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="flex items-center gap-4">
+      <!-- Progress Pill -->
+      <div class="flex items-center gap-2 bg-slate-800/80 px-3 py-1.5 rounded-full border border-slate-700/80 text-xs font-mono">
+        <span class="text-slate-400">Slide</span>
+        <span id="current-slide-num" class="text-cyan-400 font-bold">1</span>
+        <span class="text-slate-600">/</span>
+        <span id="total-slide-num" class="text-slate-400">12</span>
+      </div>
+
+      <!-- Quick Selector -->
+      <select id="slide-select" class="bg-slate-800 border border-slate-700 text-xs text-slate-300 rounded-lg px-2.5 py-1.5 outline-none focus:border-blue-500 cursor-pointer max-w-[240px]">
+        <!-- populated dynamically -->
+      </select>
+
+      <!-- Arrows -->
+      <div class="flex items-center gap-1">
+        <button id="prev-btn" title="Previous Slide (← / PageUp)" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition hover:text-white border border-slate-700">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+        </button>
+        <button id="next-btn" title="Next Slide (→ / Space / PageDown)" class="p-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition border border-blue-500 shadow-md shadow-blue-500/20">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+        </button>
+      </div>
+
+      <!-- Fullscreen & Help -->
+      <button id="fullscreen-btn" title="Toggle Fullscreen (F)" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition hover:text-white border border-slate-700">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>
+      </button>
+      <button onclick="window.print()" title="Print / Export to PDF" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition hover:text-white border border-slate-700">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Slide Viewport -->
+  <main class="slide-viewport">
+
+    <!-- ==================== SLIDE 1: Cover ==================== -->
+    <section class="slide active justify-center items-center text-center" data-title="01. MfsFlow 网页报告阅读指南">
+      <div class="max-w-4xl space-y-6">
+        <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-xs font-semibold tracking-wide uppercase">
+          <span>📚 MfsFlow 单细胞与微孔板转录组报告培训手册</span>
+        </div>
+        
+        <h1 class="text-4xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight">
+          如何阅读 MfsFlow 网页报告<br>
+          <span class="bg-gradient-to-r from-blue-400 via-cyan-400 to-emerald-400 bg-clip-text text-transparent">
+            报告结构 · 指标含义 · 使用注意
+          </span>
+        </h1>
+        
+        <p class="text-base text-slate-300 max-w-3xl mx-auto leading-relaxed">
+          这份指南按当前 MfsFlow 报告模板说明各模块展示什么、统计值如何理解，以及使用时需要注意的模式差异。图表用于查看本次运行的结果，不提供通用实验合格线，也不能单独定位湿实验原因。
+        </p>
+
+        <!-- 3 Core Teaching Objectives -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 max-w-3xl mx-auto text-left">
+          <div class="glass-card p-4 border-t-2 border-t-blue-500">
+            <div class="text-xs font-bold text-blue-400 flex items-center gap-1.5 mb-1">
+              <span>🎯</span> 1. 数值代表什么？
+            </div>
+            <div class="text-xs text-slate-400 leading-relaxed">
+              说明报告卡片、图表和表格的字段定义，并区分 reads、UMIs 与 genes。
+            </div>
+          </div>
+          <div class="glass-card p-4 border-t-2 border-t-cyan-500">
+            <div class="text-xs font-bold text-cyan-400 flex items-center gap-1.5 mb-1">
+              <span>👀</span> 2. 怎么结合看？
+            </div>
+            <div class="text-xs text-slate-400 leading-relaxed">
+              结合孔位状态、板图、分布和明细查看本次样本之间的差异；不把单一数值当作通用标准。
+            </div>
+          </div>
+          <div class="glass-card p-4 border-t-2 border-t-emerald-500">
+            <div class="text-xs font-bold text-emerald-400 flex items-center gap-1.5 mb-1">
+              <span>🛠️</span> 3. 异常怎么查？
+            </div>
+            <div class="text-xs text-slate-400 leading-relaxed">
+              通过运行配置和导出的统计文件核对阈值、参考信息与原始指标；图表本身不能确诊原因。
+            </div>
+          </div>
+        </div>
+
+        <div class="pt-6 text-xs text-slate-500 font-mono flex items-center justify-center gap-4">
+          <span>按 <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">→</kbd> 或 <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">Space</kbd> 翻页</span>
+          <span>·</span>
+          <span>按 <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">F</kbd> 全屏演示</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 2: Report Anatomy ==================== -->
+    <section class="slide" data-title="02. 报告结构随模式变化">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 01</span>
+            <h2 class="text-2xl font-extrabold text-white">报告板块导航：Auto/Plate 与 Manual/Custom</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-slate-800 text-slate-300 border border-slate-700">整体结构导览</span>
+        </div>
+
+        <p class="text-xs text-slate-300 leading-relaxed">
+          报告内容由运行模式和可用产物决定。Discover 会按发现结果选择 Auto 或 Manual 模板；Auto 报告包含板级总览与 384 孔图，Manual/Custom 使用样本总览且不显示板图。其余统计模块在两种模板中大体相同，缺少输入数据时相应图表会显示为空或不可用。
+        </p>
+
+        <!-- 8 Section Cards -->
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5 pt-1">
+          
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-blue-500">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>1️⃣</span> 顶层 6 大核心卡片
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              汇总预期孔数、Active wells，以及 reads、UMI 基因数、UMIs 和比对率的中位数。
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-cyan-500">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>2️⃣</span> 板型总览 (Plate Overview)
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              Auto 模板显示各 plate 的 Active wells 和相关指标中位数；Manual/Custom 显示逐样本摘要。
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-emerald-500">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>3️⃣</span> 384 孔空间排布热图
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              Auto 模板按孔位展示所选指标，并用状态外圈标出 Not active；图形只能显示空间分布，不能确认成因。
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-purple-500">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>4️⃣</span> UMI vs Read 双轨统计
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              并列展示 UMI-based 与 read-based 的中位数和总量；两类计数单位不同，不可直接换算成 PCR 倍数。
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-pink-500">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>5️⃣</span> 读段全景去向 (Read Dist)
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              显示若干 read 统计类别的比例；这是分析统计口径，不等同于 FASTQ 原始 reads 的完整去向清单。
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-indigo-500">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>6️⃣</span> 单孔质控散点图
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              查看 All reads 与所选指标的关系，并在悬停信息中核对 Well ID 和 Active 状态；离群点需要结合实验背景复核。
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-amber-500">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>7️⃣</span> 饱和度与基因体覆盖
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              展示基于 UMI 频数分布估算的 saturation 曲线，以及抽样比对记录的 gene-body coverage 分布。
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-slate-400">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>8️⃣</span> 单孔明细表与运行配置
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              查看有限字段的交互表格、导出当前表格数据，并在 Run Information 中查看测序质量和可展开的 Configuration summary。
+            </div>
+          </div>
+
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>阅读顺序：</strong>
+          先确认报告模式、样本/孔位摘要和 Active 状态，再看 read/UMI 统计及曲线，最后用 Per-Well Statistics、<code>stats.tsv</code> 与 Configuration summary 核实具体数值和本次配置。报告分类不代替生物学判断。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 3: Top Summary Cards ==================== -->
+    <section class="slide" data-title="03. 模块一：顶层六大核心 KPI 看法">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 02</span>
+            <h2 class="text-2xl font-extrabold text-white">顶层六大核心卡片：参数是什么？怎么看？</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20">大盘总览指标</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          这组摘要按报告统计口径计算。Active 状态和中位数统计所采用的孔集合，受样本模式、<code>well_qc</code> 配置及当前产物影响；这里说明含义，不设通用正常范围。
+        </p>
+
+        <!-- 6 Metrics Table Breakdown -->
+        <div class="overflow-x-auto border border-slate-800 rounded-xl">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-900 text-slate-300 font-semibold border-b border-slate-800">
+                <th class="py-3 px-3.5 w-36 whitespace-nowrap">摘要卡片</th>
+                <th class="py-3 px-3.5 w-64">代码中的统计定义</th>
+                <th class="py-3 px-3.5 w-48">解读时注意</th>
+                <th class="py-3 px-3.5">建议核对</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70 text-slate-300">
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-3 px-3.5 font-bold text-white whitespace-nowrap">
+                  Expected wells
+                </td>
+                <td class="py-3 px-3.5 text-slate-400 leading-relaxed">
+                  有预期表时按 <code>expect_id_barcode.tsv</code> 中的孔位行数统计；零 reads 孔仍计入。没有预期表时使用统计记录数。
+                </td>
+                <td class="py-3 px-3.5 text-slate-400">由本次预期 barcode/孔位表决定，不代表物理板型自动识别结果。</td>
+                <td class="py-3 px-3.5 text-slate-400">
+                  核对预期孔位表是否对应本次样本设计。
+                </td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-3 px-3.5 font-bold text-emerald-400 whitespace-nowrap">
+                  Active wells
+                </td>
+                <td class="py-3 px-3.5 text-slate-400 leading-relaxed">
+                  预期孔中通过所有启用的 <code>well_qc</code> 条件的数量；条件可涉及 reads、MappingRatio、genes 和 UMIs。各阈值读取本次配置。
+                </td>
+                <td class="py-3 px-3.5 text-slate-400">这是报告的 QC 分类，不等于细胞身份或生物学有效性的证明。显式 Manual/Custom 默认停用阈值；Discover 即使选择 Manual 布局，仍按 Discover 模式计算状态。</td>
+                <td class="py-3 px-3.5 text-slate-400">
+                  点击 Active wells 旁的帮助图标查看本次启用条件；再核对 <code>well_qc</code> 配置和逐孔失败原因。
+                </td>
+              </tr>
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-3 px-3.5 font-bold text-cyan-400 whitespace-nowrap">
+                  Median reads
+                </td>
+                <td class="py-3 px-3.5 text-slate-400 leading-relaxed">
+                  Active wells 的 <code>all_reads</code> 中位数；<code>all_reads = internal_reads + umi_reads</code>。PE 中由代表性 R1 记录计数，一个 read pair 计一个单位。
+                </td>
+                <td class="py-3 px-3.5 text-slate-400">若没有孔通过 QC，中位数会回退为所有预期孔；报告会给出提示。</td>
+                <td class="py-3 px-3.5 text-slate-400">
+                  结合样本设计、read 分布和下游目标判断，不用单一中位数推断测序是否足够。
+                </td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-3 px-3.5 font-bold text-purple-300 whitespace-nowrap">
+                  Median genes (UMIs)
+                </td>
+                <td class="py-3 px-3.5 text-slate-400 leading-relaxed">
+                  每孔 exon+intron UMI 矩阵检出基因数的中位数；该矩阵不可用时回退到 exon UMI 矩阵。
+                </td>
+                <td class="py-3 px-3.5 text-slate-400">是矩阵中有计数的基因数，不是跨细胞类型通用的细胞质量分界线。</td>
+                <td class="py-3 px-3.5 text-slate-400">
+                  对照逐孔 reads、UMIs、MappingRatio 和样本生物学背景；低值或高值本身不能确诊原因。
+                </td>
+              </tr>
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-3 px-3.5 font-bold text-pink-400 whitespace-nowrap">
+                  Median UMIs
+                </td>
+                <td class="py-3 px-3.5 text-slate-400 leading-relaxed">
+                  每孔 exon+intron UMI 矩阵中的 UMI 计数总量中位数；该矩阵不可用时回退到 exon UMI 矩阵。
+                </td>
+                <td class="py-3 px-3.5 text-slate-400">UMI 是去重后的计数估计，不应表述为对真实分子数的直接测量。</td>
+                <td class="py-3 px-3.5 text-slate-400">
+                  与基因数及 read 深度一起查看，并确认矩阵类型和当前样本模式。
+                </td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-3 px-3.5 font-bold text-amber-400 whitespace-nowrap">
+                  Median mapping
+                </td>
+                <td class="py-3 px-3.5 text-slate-400 leading-relaxed">
+                  Active wells 的 <code>MappingRatio</code> 中位数：<code>Exon + Intron + Intergenic + Ambiguity + Other_Unassigned</code>，除以该和与 <code>Unmapped</code> 之和。
+                </td>
+                <td class="py-3 px-3.5 text-slate-400">它是 MfsFlow 按 read 统计类别计算的比例，不应与其他流程的 mapping 指标直接等同。</td>
+                <td class="py-3 px-3.5 text-slate-400">
+                  核对参考基因组、MappingRatio 分子分母和逐孔 read 分类；数值不能单独确定原因。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>汇总口径：</strong> Expected wells 通常来自预期孔位表；Active wells 按启用条件判断。卡片中位数基于 Active wells；若没有任何孔通过，报告会改用所有预期孔并显示提示。显式 Manual/Custom 默认停用 QC 阈值；Discover 即使使用 Manual 布局，仍按 Discover 配置计算状态。具体以当前配置和统计产物为准。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 4: Plate Overview Table ==================== -->
+    <section class="slide" data-title="04. Auto 报告的 Plate Overview">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 03</span>
+            <h2 class="text-2xl font-extrabold text-white">Auto 报告的板级摘要 (Plate Overview)</h2>
+          </div>
+              <span class="px-3 py-1 rounded-full text-xs font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">板级指标摘要</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          该表仅出现在 Auto 模板中，按 plate 汇总 Active wells 数及逐孔指标中位数。它是描述性摘要，不执行板间统计检验，也不会自动判定批次效应。
+        </p>
+
+        <!-- Plate overview field guide -->
+        <div class="glass-panel p-4 space-y-3">
+          <div class="text-xs font-bold text-slate-200">📋 Plate Overview 字段（数值由本次运行生成）</div>
+          <div class="overflow-x-auto border border-slate-800 rounded-lg">
+            <table class="w-full text-left text-xs font-mono border-collapse">
+              <thead>
+                <tr class="bg-slate-900 text-slate-400 border-b border-slate-800">
+                  <th class="py-2.5 px-3">Plate</th>
+                  <th class="py-2.5 px-3">Active wells</th>
+                  <th class="py-2.5 px-3">Median reads</th>
+                  <th class="py-2.5 px-3">Median genes (UMIs)</th>
+                  <th class="py-2.5 px-3">Median genes (reads)</th>
+                  <th class="py-2.5 px-3">Median UMIs</th>
+                  <th class="py-2.5 px-3">Median mapping</th>
+                  <th class="py-2.5 px-3">Median Exon + intron ratio</th>
+                </tr>
+              </thead>
+              <tbody class="text-slate-200 divide-y divide-slate-800/60">
+                <tr>
+                  <td class="py-2.5 px-3 font-bold text-cyan-400">本次 Plate</td>
+                  <td class="py-2.5 px-3 text-emerald-400 font-bold">Active 孔数</td>
+                  <td class="py-2.5 px-3">Active 孔中位数</td>
+                  <td class="py-2.5 px-3 text-purple-300 font-bold">Active 孔中位数</td>
+                  <td class="py-2.5 px-3">Active 孔中位数</td>
+                  <td class="py-2.5 px-3">Active 孔中位数</td>
+                  <td class="py-2.5 px-3 text-amber-400">Active 孔中位数</td>
+                  <td class="py-2.5 px-3 text-emerald-400">Active 孔中位数</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 3 Key Parameters to Guide Customers -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="glass-card p-4 space-y-2">
+            <div class="text-xs font-bold text-cyan-400">1. Median genes (reads) 是什么？</div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              <strong>定义：</strong> read-based 矩阵中每孔检出基因数的中位数。<br>
+              <strong>怎么看：</strong> 它与 UMI-based 基因数来源和去重方式不同，可能高于或低于后者；不能由二者差值直接推断 PCR 扩增。
+            </p>
+          </div>
+
+          <div class="glass-card p-4 space-y-2">
+            <div class="text-xs font-bold text-emerald-400">2. Median Exon + intron ratio 是什么？</div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              <strong>定义：</strong> <code>GenicRatio = (Exon reads + Intron reads) / all_reads</code>。<br>
+              <strong>怎么看：</strong> 描述本流程统计到 exon 与 intron 的 reads 占比；它不是“真实转录本利用率”的直接测量，也没有统一适用的合格范围。
+            </p>
+          </div>
+
+          <div class="glass-card p-4 space-y-2">
+            <div class="text-xs font-bold text-amber-400">3. 多板混测时怎么看批次效应？</div>
+            <p class="text-xs text-slate-300 leading-relaxed">
+              <strong>查看方法：</strong> 可并列查看不同 plate 的 Active wells、reads、genes、UMIs 和 MappingRatio 中位数。<br>
+              <strong>注意：</strong> 差异只能提示需要进一步核查；需结合实验设计、样本信息和其他质控证据解释。
+            </p>
+          </div>
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>统计口径：</strong> Auto 模板中的 plate 汇总中位数使用 Active wells；若该 plate 没有 Active 孔，相应中位数为空。表格按报告生成的 plate 顺序显示，不提供表头排序交互。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 5: 384-Well Spatial Heatmap ==================== -->
+    <section class="slide" data-title="05. Auto 报告的 384 孔板图">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 04</span>
+            <h2 class="text-2xl font-extrabold text-white">384 孔板图 (Plate QC)：查看指标与孔位状态</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">空间视觉化质控</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          该板图只在 Auto 模板中显示，按 16 行（A–P）和 24 列呈现孔位。下拉菜单切换每孔着色指标；孔的填充颜色表示指标值，Not active 孔还会叠加红色外圈。
+        </p>
+
+        <!-- Dropdown & Heatmap Usage -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          
+          <div class="lg:col-span-6 glass-panel p-5 space-y-3">
+            <div class="text-xs font-bold text-white flex items-center justify-between">
+              <span>🎛️ Metric 下拉菜单切换什么？</span>
+              <span class="text-[11px] text-cyan-400 font-mono">交互操作指引</span>
+            </div>
+            <ul class="text-xs space-y-2 text-slate-300">
+              <li class="flex items-start gap-2">
+                <span class="tag-pill bg-blue-500/20 text-blue-300">Reads</span>
+                <span>查看每孔 <code>all_reads</code> 的空间分布。</span>
+              </li>
+              <li class="flex items-start gap-2">
+                <span class="tag-pill bg-purple-500/20 text-purple-300">Genes</span>
+                <span>查看每孔 UMI-based 检出基因数。</span>
+              </li>
+              <li class="flex items-start gap-2">
+                <span class="tag-pill bg-emerald-500/20 text-emerald-300">UMIs</span>
+                <span>查看每孔 exon+intron UMI 矩阵计数总量；不是对绝对分子数的直接测量。</span>
+              </li>
+              <li class="flex items-start gap-2">
+                <span class="tag-pill bg-amber-500/20 text-amber-300">Mapping ratio</span>
+                <span>查看每孔 MappingRatio 的空间分布。</span>
+              </li>
+              <li class="flex items-start gap-2">
+                <span class="tag-pill bg-indigo-500/20 text-indigo-300">Exon + intron</span>
+                <span>查看每孔 <code>GenicRatio</code>，即 exon+intron reads 占 <code>all_reads</code> 的比例。</span>
+              </li>
+            </ul>
+          </div>
+
+          <!-- Spatial pattern review notes -->
+          <div class="lg:col-span-6 glass-panel p-5 space-y-3 border-l-4 border-l-amber-500">
+            <div class="text-xs font-bold text-amber-400 flex items-center gap-1.5">
+              <span>🔎</span> 空间分布如何复核？
+            </div>
+
+            <div class="space-y-2.5 text-xs">
+              <div class="p-2.5 bg-slate-900/60 rounded-lg">
+                <strong class="text-white">1. 边缘或局部聚集：</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5">
+                  查看外围孔或局部区域是否与相邻孔呈现不同分布。图形只显示模式，不足以判定蒸发、加样或其他原因。
+                </p>
+              </div>
+
+              <div class="p-2.5 bg-slate-900/60 rounded-lg">
+                <strong class="text-white">2. 行列差异：</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5">
+                  查看连续行列的指标是否呈现相似变化；需结合样本分配、预期孔位和实验记录核实。
+                </p>
+              </div>
+
+              <div class="p-2.5 bg-slate-900/60 rounded-lg">
+                <strong class="text-white">3. 预期空孔或对照孔：</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5">
+                  报告并不知道哪些孔是阴性对照；只有在预期孔位表和实验记录明确对应时，才能按对应设计解读其信号。
+                </p>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>鼠标悬停交互：</strong> 提示框显示 Well ID、行列位置、Active 状态和当前选中指标值。Not active 外圈不改变内部按指标着色的圆点；状态分类应结合帮助说明和配置理解。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 6: UMI vs Read Dual Track ==================== -->
+    <section class="slide" data-title="06. 模块四：UMI 与 Read 双轨定量指标">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 05</span>
+            <h2 class="text-2xl font-extrabold text-white">UMI 与 Read 双轨统计对比：参数是什么？怎么看？</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-purple-500/10 text-purple-400 border border-purple-500/20">双轨定量深度剖析</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          板块标题为 <code>UMI-Based vs Read-Based Statistics</code>。教会客户理解为什么报告要同时列出两套独立的统计表：
+        </p>
+
+        <!-- Side-by-Side Parameter Comparison -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
+          
+          <!-- UMI Table -->
+          <div class="glass-panel p-5 space-y-3 border-t-2 border-t-emerald-500">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-emerald-400 font-mono">🟢 左表：UMI-based</span>
+              <span class="text-[10px] text-emerald-300 bg-emerald-500/20 px-2 py-0.5 rounded">UMI 矩阵计数</span>
+            </div>
+            <ul class="text-xs space-y-2 text-slate-300">
+              <li class="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span class="text-slate-400">Exon UMIs：</span>
+                <span class="text-slate-200">exon UMI 矩阵中的计数</span>
+              </li>
+              <li class="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span class="text-slate-400">Intron UMIs：</span>
+                <span class="text-slate-200">intron UMI 矩阵中的计数</span>
+              </li>
+              <li class="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span class="text-slate-400">Exon Genes：</span>
+                <span class="text-white font-bold font-mono">矩阵中有计数的基因数</span>
+              </li>
+              <li class="flex justify-between">
+                <span class="text-slate-400">Intron+Exon UMIs：</span>
+                <span class="text-emerald-300 font-bold font-mono">exon+intron UMI 矩阵计数</span>
+              </li>
+            </ul>
+            <div class="text-[11px] text-slate-400 pt-1">
+              📌 <strong>本质含义：</strong> 按 barcode、gene 和 UMI 进行汇总的计数；它是 UMI 去重计数估计，不是对真实 mRNA 分子数的直接测量。
+            </div>
+          </div>
+
+          <!-- Read Table -->
+          <div class="glass-panel p-5 space-y-3 border-t-2 border-t-blue-500">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-blue-400 font-mono">🔵 右表：Read-based</span>
+              <span class="text-[10px] text-blue-300 bg-blue-500/20 px-2 py-0.5 rounded">read 支持计数</span>
+            </div>
+            <ul class="text-xs space-y-2 text-slate-300">
+              <li class="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span class="text-slate-400">Exon Reads：</span>
+                <span class="text-slate-200">统计为 exon 的 read pair/fragment 数</span>
+              </li>
+              <li class="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span class="text-slate-400">Intron Reads：</span>
+                <span class="text-slate-200">统计为 intron 的 read pair/fragment 数</span>
+              </li>
+              <li class="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span class="text-slate-400">All Reads：</span>
+                <span class="text-blue-300 font-bold font-mono">internal_reads + umi_reads</span>
+              </li>
+              <li class="flex justify-between">
+                <span class="text-slate-400">Intron+Exon Genes：</span>
+                <span class="text-white font-bold font-mono">read-based 矩阵中有计数的基因数</span>
+              </li>
+            </ul>
+            <div class="text-[11px] text-slate-400 pt-1">
+              📌 <strong>本质含义：</strong> 反映 read-based 统计和矩阵中的支持计数。PE 数据按 read pair 计数，不是把 R1 与 R2 相加为两条。
+            </div>
+          </div>
+
+        </div>
+
+        <!-- How to use this comparison -->
+        <div class="glass-card p-4 space-y-2">
+          <div class="text-xs font-bold text-cyan-400">🔍 两表对比怎么看？</div>
+          <div class="text-xs text-slate-300 leading-relaxed space-y-1">
+            <p>
+              • 两边的计数对象不同：Read-based 汇总 read 支持，UMI-based 汇总去重后的 UMI 计数；它们不是同一单位。
+            </p>
+            <p>
+              • 报告表中的 total 是统计行的总和，median 是 Active wells 中位数；若没有 Active wells，中位数回退到所有预期孔。Read-based gene 数不保证一定高于 UMI-based gene 数。
+            </p>
+          </div>
+        </div>
+
+        <div class="alert-box">
+          ⚠️ <strong>客户必问答疑：“做差异表达分析（DEG）我到底该用 UMI 矩阵还是 Read 矩阵？”</strong><br>
+          <strong>回答：</strong> 按分析目标选择矩阵。常规 exon-based 基因表达比较可考虑 <code>.exon.umi</code>；需要纳入内含子信号时，可评估 <code>.inex.umi</code>。输入选择还应符合下游方法对计数类型、样本设计和数据格式的要求，MfsFlow 报告本身不替下游方法作决定。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 7: Read Distribution Anatomy ==================== -->
+    <section class="slide" data-title="07. Read Distribution 的统计类别">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 06</span>
+            <h2 class="text-2xl font-extrabold text-white">读段分类 (Read Distribution)：报告展示什么？</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">read 分类统计</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          图表根据 <code>read_stats.json</code> 展示代码选择的计数类别。它不是 FASTQ 全部 reads 的完整分解；下表说明当前报告图中类别的流程含义，不提供通用比例范围。
+        </p>
+
+        <!-- 6 Categories Table -->
+        <div class="overflow-x-auto border border-slate-800 rounded-xl">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-900 text-slate-300 font-semibold border-b border-slate-800">
+                <th class="py-2.5 px-3">报告类别</th>
+                <th class="py-2.5 px-3">统计含义</th>
+                <th class="py-2.5 px-3">解读注意</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70 text-slate-300 font-sans">
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2.5 px-3 font-bold text-[#38bdf8] whitespace-nowrap">Exon</td>
+                <td class="py-2.5 px-3 text-slate-400">被 counting 流程归类为 exon 的 read 计数。</td>
+                <td class="py-2.5 px-3 text-slate-400">由比对、注释和计数规则共同决定；不等同于所有成熟转录本的完整比例。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-2.5 px-3 font-bold text-emerald-400 whitespace-nowrap">Intron</td>
+                <td class="py-2.5 px-3 text-slate-400">被 counting 流程归类为 intron 的 read 计数。</td>
+                <td class="py-2.5 px-3 text-slate-400">不能仅凭该类别推断新生转录、细胞核状态或 RNA velocity 适用性。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2.5 px-3 font-bold text-amber-300 whitespace-nowrap">Intergenic</td>
+                <td class="py-2.5 px-3 text-slate-400">计数流程归类为基因间区的 read。</td>
+                <td class="py-2.5 px-3 text-slate-400">不能单独区分注释差异、非编码转录、基因组 DNA 或其他来源。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-2.5 px-3 font-bold text-orange-400 whitespace-nowrap">Ambiguity</td>
+                <td class="py-2.5 px-3 text-slate-400">计数时无法唯一分配到目标 feature 的 read。</td>
+                <td class="py-2.5 px-3 text-slate-400">类别大小与注释重叠及计数设置有关；图表数值本身不等于错误率。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2.5 px-3 font-bold text-slate-400 whitespace-nowrap">Unmapped</td>
+                <td class="py-2.5 px-3 text-slate-400">统计中标记为未比对的 read。</td>
+                <td class="py-2.5 px-3 text-slate-400">可能原因需另查比对日志、参考、序列质量和 read 组成，不能由此单独归因。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-2.5 px-3 font-bold text-slate-500 whitespace-nowrap">Unused BC</td>
+                <td class="py-2.5 px-3 text-slate-400"><code>read_stats.json</code> 中 <code>__NO_CB__</code> 桶的计数：进入统计的代表性 read pair/fragment 没有可用 CB。</td>
+                <td class="py-2.5 px-3 text-slate-400">不等于 FASTQ 中所有失败 reads，也不能简单等同于所有未匹配白名单的 barcode。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>口径提醒：</strong> 当前网页图展示 Exon、Intron、Intergenic、Ambiguity、Unmapped 和 Unused BC；<code>Other_Unassigned</code> 可见于 <code>stats.tsv</code>，但没有作为网页图中的独立类别展示。低质量或 pattern 不匹配而在前置过滤中丢弃的 reads 也不在这张图里。因此图中比例不是原始 FASTQ 全部 reads 的完整分解。PE 数据按一对 reads 一个统计单位。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 8: Per-Well Scatter Plot ==================== -->
+    <section class="slide" data-title="08. Per-Well QC Distribution">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 07</span>
+            <h2 class="text-2xl font-extrabold text-white">逐孔指标散点图 (Per-Well QC Distribution)</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-pink-500/10 text-pink-400 border border-pink-500/20">逐孔指标分布</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          每个点代表统计表中的一个孔/样本。横轴为 All reads，纵轴由 Metric 菜单选择；悬停可查看样本标识和 Active 状态。Auto 与 Manual/Custom 可用的纵轴选项略有不同。
+        </p>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          
+          <!-- Controls & Meaning -->
+          <div class="lg:col-span-5 glass-panel p-5 space-y-4">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>⚙️</span> 交互控件使用方法：
+            </div>
+
+            <div class="space-y-3 text-xs">
+              <div class="p-3 bg-slate-900/60 rounded-xl space-y-1">
+                <div class="font-bold text-cyan-400 flex items-center gap-1.5">
+                  <span>☑️ Log Scale 对数刻度勾选框</span>
+                </div>
+                <p class="text-slate-400 text-[11px] leading-relaxed">
+                  控制横轴 All reads 使用线性或对数刻度。当前模板默认勾选，但可按数据分布切换；它只改变显示刻度，不修改统计值。
+                </p>
+              </div>
+
+              <div class="p-3 bg-slate-900/60 rounded-xl space-y-1">
+                <div class="font-bold text-purple-300 flex items-center gap-1.5">
+                  <span>🔽 Metric Y 轴下拉菜单</span>
+                </div>
+                <ul class="text-slate-400 text-[11px] space-y-1 list-disc pl-4">
+                  <li>Mapping ratio、Exon + intron ratio、UMI fraction、UMIs 和 Genes。</li>
+                  <li>Manual/Custom 模板还提供 Genes (reads)。</li>
+                  <li>各指标定义见本指南前面的摘要和 Read/UMI 说明。</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pattern review notes -->
+          <div class="lg:col-span-7 glass-panel p-5 space-y-3">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>🔍</span> 散点形态如何用于复核？
+            </div>
+
+            <div class="space-y-2.5 text-xs">
+              <div class="p-3 bg-emerald-950/30 border border-emerald-500/20 rounded-xl">
+                <div class="font-bold text-emerald-400 flex items-center gap-1.5">
+                  <span>1. 点聚集或分散</span>
+                </div>
+                <p class="text-slate-300 text-[11px] mt-1 leading-relaxed">
+                  可观察孔间分布和 reads 与所选指标的关系；聚集或离散本身不能证明细胞类型一致、活性高低或实验反应稳定。
+                </p>
+              </div>
+
+              <div class="p-3 bg-amber-950/30 border border-amber-500/20 rounded-xl">
+                <div class="font-bold text-amber-400 flex items-center gap-1.5">
+                  <span>2. 多个分布群</span>
+                </div>
+                <p class="text-slate-300 text-[11px] mt-1 leading-relaxed">
+                  若出现多个群体，可结合样本组成、孔位、测序深度及下游表达分析复核；报告不会自动判定其来自细胞类型差异或技术因素。
+                </p>
+              </div>
+
+              <div class="p-3 bg-rose-950/30 border border-rose-500/20 rounded-xl">
+                <div class="font-bold text-rose-400 flex items-center gap-1.5">
+                  <span>3. 低值或离群点</span>
+                </div>
+                <p class="text-slate-300 text-[11px] mt-1 leading-relaxed">
+                  查看点对应的 Well status、孔位及各项原始统计。Active 分类使用报告 QC 配置；该状态不会自动从表达矩阵中删除样本。
+                </p>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>使用提示：</strong> 图表会显示所有可用统计行，Active/Not active 状态可在悬停信息中查看。状态是报告分类，不等于下游过滤已执行；如需过滤，应在下游分析中明确应用适合研究设计的规则。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 9: Saturation & Coverage ==================== -->
+    <section class="slide" data-title="09. Saturation 与 Gene Body Coverage">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 08</span>
+            <h2 class="text-2xl font-extrabold text-white">Saturation 与 Gene Body Coverage 曲线</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">曲线与覆盖分布</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          两张图分别基于 UMI 频数统计和抽样比对覆盖统计生成。它们提供数据分布视角，不自动给出是否加测、RNA 是否完整或某项实验是否合格的结论。
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
+          
+          <!-- Saturation Guide -->
+          <div class="glass-panel p-5 space-y-3 border-t-2 border-t-cyan-500">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-cyan-400 font-mono">📈 左图：Saturation</span>
+              <span class="text-xs text-cyan-300 font-bold font-mono">Library saturation 与 median genes 曲线</span>
+            </div>
+
+            <div class="text-xs space-y-2 text-slate-300">
+              <div>
+                <strong class="text-white">参数是什么？</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5 leading-relaxed">
+                  根据观测到的 UMI 频数分布，对不同下采样深度估算预期 unique UMI 数，并计算重复读段所占比例。它是基于当前数据分布的估算，不是逐条新增测序的实测结果。
+                </p>
+              </div>
+
+              <div>
+                <strong class="text-white">曲线怎么看？</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5 leading-relaxed">
+                  横轴是深度比例，纵轴是 library saturation；图中还叠加 UMI-based 和 read-based median genes 曲线。注意读取图例和坐标轴，不把曲线形态当作通用测序终点。
+                </p>
+              </div>
+
+              <div>
+                <strong class="text-white">解读限制</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5 leading-relaxed">
+                  饱和度不表示所有基因或转录本都已测全，也不能单独决定是否追加测序。决策需结合目标表达范围、每孔 reads/genes/UMIs、样本数和成本。
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Gene Body Coverage Guide -->
+          <div class="glass-panel p-5 space-y-3 border-t-2 border-t-indigo-500">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-indigo-400 font-mono">🧬 右图：Gene Body Coverage</span>
+              <span class="text-xs text-emerald-400 font-mono font-bold">Internal 与 UMI 的归一化曲线</span>
+            </div>
+
+            <div class="text-xs space-y-2 text-slate-300">
+              <div>
+                <strong class="text-white">参数是什么？</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5 leading-relaxed">
+                  将参考基因模型上的 exon 坐标投影到相对 gene-body 位置，汇总抽样 read 覆盖；Internal 与 UMI 来源分别显示为归一化曲线。
+                </p>
+              </div>
+
+              <div>
+                <strong class="text-white">曲线怎么看？</strong>
+                <ul class="text-slate-400 text-[11px] mt-0.5 space-y-1 list-disc pl-4">
+                  <li>横轴表示基因体相对位置（5′ 到 3′），纵轴为归一化覆盖信号。</li>
+                  <li>可描述曲线偏向或形态；不同建库方案、参考注释、抽样和归一化方式都会影响结果。</li>
+                </ul>
+              </div>
+
+              <div>
+                <strong class="text-white">解读限制</strong>
+                <p class="text-slate-400 text-[11px] mt-0.5 leading-relaxed">
+                  单凭该曲线不能确认 RNA 降解或证明转录本完整；需结合独立 RNA 质量评估和实验背景。
+                </p>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>注意：</strong> 这两张 QC 图不等同于 isoform、fusion 或 SNP 分析结果；这些分析需要专门的算法、质控和验证流程。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 10: Per-Well Table & Export ==================== -->
+    <section class="slide" data-title="10. 逐孔统计表与导出">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 09</span>
+            <h2 class="text-2xl font-extrabold text-white">逐孔统计表：网页字段与导出说明</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20">数据交互与溯源</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          Auto 模板标题为 <code>Per-Well Statistics</code>，Manual/Custom 模板标题为 <code>Full Statistics Table</code>。网页交互表显示精简字段；完整逐孔统计字段另见 <code>stats.tsv</code>。
+        </p>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          
+          <!-- Table Columns Glossary -->
+          <div class="lg:col-span-7 glass-panel p-5 space-y-3">
+            <div class="text-xs font-bold text-white">📑 网页表与统计文件的字段</div>
+
+            <div class="space-y-2 text-xs">
+              <div class="p-2.5 bg-slate-900/60 rounded-lg">
+                <span class="font-bold text-cyan-400 font-mono">1. 孔位与条形码标识组：</span>
+                <p class="text-slate-400 text-[11px] mt-0.5">
+                  网页表的首列为 <code>Well ID</code>（Manual/Custom 表显示 Sample），另有 <code>Well status</code>。条码字段保存在 <code>stats.tsv</code> 等运行产物中。
+                </p>
+              </div>
+
+              <div class="p-2.5 bg-slate-900/60 rounded-lg">
+                <span class="font-bold text-blue-400 font-mono">2. 测序深度与功能区读段组：</span>
+                <p class="text-slate-400 text-[11px] mt-0.5">
+                  网页表显示 UMI Reads、Internal Reads、Mapping Ratio、Exon + intron ratio 和 UMI Fraction；PE 的 reads 统计单位为 read pair。
+                </p>
+              </div>
+
+              <div class="p-2.5 bg-slate-900/60 rounded-lg">
+                <span class="font-bold text-purple-300 font-mono">3. 分子定量与基因检出组：</span>
+                <p class="text-slate-400 text-[11px] mt-0.5">
+                  网页表还显示 Exon + intron genes 和 Exon + intron UMIs。<code>stats.tsv</code> 保存更完整的 exon、intron、exon+intron read/UMI/gene 字段。
+                </p>
+              </div>
+
+              <div class="p-2.5 bg-slate-900/60 rounded-lg">
+                <span class="font-bold text-amber-300 font-mono">4. 比率质量评估组：</span>
+                <p class="text-slate-400 text-[11px] mt-0.5">
+                  <code>MappingRatio</code>、<code>GenicRatio</code> 和 <code>UMIfrac</code> 是不同公式的统计值。注意 <code>GenicRatio</code>（exon+intron reads / all_reads）不是 <code>ExonIntronRatio</code>（exon reads / intron reads）。
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Interactive Actions -->
+          <div class="lg:col-span-5 glass-panel p-5 space-y-4">
+            <div class="text-xs font-bold text-white flex items-center gap-1.5">
+              <span>🖱️</span> 页面三大交互操作教学：
+            </div>
+
+            <div class="space-y-3 text-xs">
+              <div class="glass-card p-3 space-y-1">
+                <div class="font-bold text-cyan-400">1. 即时搜索 (Search well...)</div>
+                <p class="text-slate-400 text-[11px]">
+                  在搜索框输入 Well ID 或 Sample 标识，表格按标识筛选当前行。
+                </p>
+              </div>
+
+              <div class="glass-card p-3 space-y-1">
+                <div class="font-bold text-emerald-400">2. 列排序 (Column Sorting)</div>
+                <p class="text-slate-400 text-[11px]">
+                  点击网页表列名进行升/降序排序；Well status 列也可排序。排序仅改变显示顺序，不改变统计值。
+                </p>
+              </div>
+
+              <div class="glass-card p-3 space-y-1">
+                <div class="font-bold text-purple-300">3. 导出 CSV (Export CSV)</div>
+                <p class="text-slate-400 text-[11px]">
+                  导出当前筛选行对应的网页表 CSV；导出内容是网页表的精简列，不是 <code>stats.tsv</code> 的所有字段。接入表达对象前需核对 Sample/Well ID 与表达矩阵列名并显式匹配。
+                </p>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>完整字段：</strong> 需要完整统计字段时优先读取本次输出中的 <code>stats.tsv</code>，并按 Well ID/Sample 与矩阵 barcode 显式 join；不要默认将网页 CSV 第一列直接当作行名。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 11: QC Benchmarks & Red Flags ==================== -->
+    <section class="slide" data-title="11. 指标解读与复核路径">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 10</span>
+            <h2 class="text-2xl font-extrabold text-white">指标解读与复核路径</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">实战质检手册</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          下表说明遇到指标差异时可核对哪些信息。报告不提供跨实验通用的合格范围，单个指标也不能独立诊断实验原因。
+        </p>
+
+        <!-- Interpretation and review table -->
+        <div class="overflow-x-auto border border-slate-800 rounded-xl">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-900 text-slate-300 font-semibold border-b border-slate-800">
+                <th class="py-2.5 px-3 whitespace-nowrap">观察项</th>
+                <th class="py-2.5 px-3">报告实际表达</th>
+                <th class="py-2.5 px-3">建议复核</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70 text-slate-300 font-sans">
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2.5 px-3 font-bold text-white whitespace-nowrap">Active wells</td>
+                <td class="py-2.5 px-3 text-slate-400">通过所有启用 QC 条件的预期孔数；状态来自报告配置，不是细胞身份判定。</td>
+                <td class="py-2.5 px-3 text-slate-400">查看帮助图标、<code>well_qc</code> 配置和逐孔失败条件；显式 Manual/Custom 默认停用阈值，Discover 仍按 Discover 模式处理，即使报告采用 Manual 布局。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-2.5 px-3 font-bold text-white whitespace-nowrap">Genes / UMIs</td>
+                <td class="py-2.5 px-3 text-slate-400">由对应 UMI 或 read 矩阵计算的每孔计数及中位数。</td>
+                <td class="py-2.5 px-3 text-slate-400">核对矩阵类型、Active 子集、样本设计和逐孔指标；差异不能单独归因于 RNA 质量或细胞状态。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2.5 px-3 font-bold text-white whitespace-nowrap">MappingRatio</td>
+                <td class="py-2.5 px-3 text-slate-400">按 MfsFlow 计数类别中非 Unmapped 与 Unmapped 计算的比例。</td>
+                <td class="py-2.5 px-3 text-slate-400">核对参考、比对日志和统计分子分母；不要与其他软件的同名指标默认等同。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-2.5 px-3 font-bold text-white whitespace-nowrap">Saturation</td>
+                <td class="py-2.5 px-3 text-slate-400">基于 UMI 频数分布估算的下采样曲线。</td>
+                <td class="py-2.5 px-3 text-slate-400">结合目标、每孔统计和成本评估测序策略；曲线不直接给出加测建议。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2.5 px-3 font-bold text-white whitespace-nowrap">Read Distribution</td>
+                <td class="py-2.5 px-3 text-slate-400">展示报告配置的 read 类别；不是原始 FASTQ 的穷尽分类。</td>
+                <td class="py-2.5 px-3 text-slate-400">结合 <code>stats.tsv</code> 中 <code>Other_Unassigned_reads</code>、比对日志和参考注释解释。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40 bg-slate-900/30">
+                <td class="py-2.5 px-3 font-bold text-white whitespace-nowrap">Read vs UMI</td>
+                <td class="py-2.5 px-3 text-slate-400">read 支持计数与 UMI 去重计数是不同口径。</td>
+                <td class="py-2.5 px-3 text-slate-400">不要用两者总数的比值直接称为 PCR 扩增倍率；确认 read pair 计数和矩阵类型。</td>
+              </tr>
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2.5 px-3 font-bold text-white whitespace-nowrap">Gene Body Coverage</td>
+                <td class="py-2.5 px-3 text-slate-400">抽样 read 在相对 gene-body 坐标上的归一化覆盖分布。</td>
+                <td class="py-2.5 px-3 text-slate-400">曲线可提示覆盖形态，不能单独证明 RNA 完整性或定位偏差成因。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="guide-box">
+          💡 <strong>结论边界：</strong> 报告提供的是流程统计与配置状态，不是实验成功保证。是否纳入下游分析，应结合研究设计、样本信息和适用的分析方法判断。
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 12: Customer Training FAQ Playbook ==================== -->
+    <section class="slide" data-title="12. 客户常见质询现场解答话术">
+      <div class="space-y-5">
+        <div class="border-b border-slate-800 pb-3 flex items-center justify-between">
+          <div>
+            <span class="text-xs text-blue-400 font-bold uppercase tracking-wider">Chapter 11</span>
+            <h2 class="text-2xl font-extrabold text-white">客户现场答疑话术锦囊 (Training Playbook)</h2>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20">实战答疑技巧</span>
+        </div>
+
+        <p class="text-xs text-slate-300">
+          汇总了向客户汇报报告时，客户最常提出的 4 个代表性问题及专业解答话术：
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-cyan-500">
+            <h4 class="text-xs font-bold text-cyan-300">
+              Q1：“表达分析应该选哪个矩阵？”
+            </h4>
+            <div class="text-xs text-slate-300 leading-relaxed space-y-1">
+              <p>
+                <strong>回答：</strong> 根据计数范围和分析设计选择矩阵。
+              </p>
+              <p class="text-slate-400 text-[11px]">
+                <code>.exon.umi</code> 提供 exon-based UMI 计数；<code>.inex.umi</code> 纳入 exon 与 intron 信号。是否使用 intron-only 矩阵或开展 RNA velocity，还需确认下游方法要求的矩阵格式、注释与配套数据。
+              </p>
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-emerald-500">
+            <h4 class="text-xs font-bold text-emerald-300">
+              Q2：“Unmapped 比例能单独说明测序质量吗？”
+            </h4>
+            <div class="text-xs text-slate-300 leading-relaxed space-y-1">
+              <p>
+                <strong>回答：</strong> 不能单独据此判断。
+              </p>
+              <p class="text-slate-400 text-[11px]">
+                先核对报告中 MappingRatio 的统计口径，再检查比对日志、参考物种/版本、序列质量和 read 组成。具体原因需要结合原始数据和实验背景排查。
+              </p>
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-amber-500">
+            <h4 class="text-xs font-bold text-amber-300">
+              Q3：“Saturation 是否能直接告诉我还要不要加测？”
+            </h4>
+            <div class="text-xs text-slate-300 leading-relaxed space-y-1">
+              <p>
+                <strong>回答：</strong> 不能单独决定。
+              </p>
+              <p class="text-slate-400 text-[11px]">
+                当前曲线基于观测 UMI 频数对下采样深度进行估算。应同时考虑研究目标、当前每孔 reads/genes/UMIs、样本数和测序成本；图表没有统一终点或自动加测判断。
+              </p>
+            </div>
+          </div>
+
+          <div class="glass-card p-4 space-y-2 border-l-4 border-l-purple-500">
+            <h4 class="text-xs font-bold text-purple-300">
+              Q4：“为什么有些孔的基因数较低？Active 状态是否会自动删掉这些孔？”
+            </h4>
+            <div class="text-xs text-slate-300 leading-relaxed space-y-1">
+              <p>
+                <strong>回答：</strong> 报告本身不能确定原因，也不会因状态标记自动删孔。
+              </p>
+              <p class="text-slate-400 text-[11px]">
+                先检查该孔的 Well status、reads、MappingRatio、genes/UMIs 和预期孔位。Active 是报告按启用阈值计算的状态；是否从矩阵或下游分析中排除，需要另行按研究设计处理。
+              </p>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- End of Slides Banner -->
+        <div class="glass-panel p-5 bg-gradient-to-r from-blue-900/40 via-indigo-900/40 to-slate-900/60 flex flex-col md:flex-row items-center justify-between gap-4">
+          <div class="space-y-1">
+            <div class="text-sm font-bold text-white">🎉 报告阅读说明完成</div>
+            <p class="text-xs text-slate-300">
+              您可以直接点击下方按钮回到第一页，或按下键盘 <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px]">F</kbd> 键进入全屏汇报模式。
+            </p>
+          </div>
+          <button onclick="document.getElementById('slide-select').value=0; showSlide(0);" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shrink-0 transition shadow-lg shadow-blue-600/30">
+            回到首页 ↺
+          </button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Script: Slide Engine & Interactive Controls -->
+  <script>
+    (function() {
+      const slides = Array.from(document.querySelectorAll('.slide'));
+      const select = document.getElementById('slide-select');
+      const currentNum = document.getElementById('current-slide-num');
+      const totalNum = document.getElementById('total-slide-num');
+      const prevBtn = document.getElementById('prev-btn');
+      const nextBtn = document.getElementById('next-btn');
+      const fullscreenBtn = document.getElementById('fullscreen-btn');
+
+      let currentIndex = 0;
+      totalNum.textContent = slides.length;
+
+      // Populate select options
+      slides.forEach((slide, idx) => {
+        const opt = document.createElement('option');
+        opt.value = idx;
+        opt.textContent = slide.dataset.title || `Slide ${idx + 1}`;
+        select.appendChild(opt);
+      });
+
+      function showSlide(index) {
+        if (index < 0) index = 0;
+        if (index >= slides.length) index = slides.length - 1;
+        currentIndex = index;
+
+        slides.forEach((s, idx) => {
+          if (idx === currentIndex) {
+            s.classList.add('active');
+            s.scrollTop = 0;
+          } else {
+            s.classList.remove('active');
+          }
+        });
+
+        currentNum.textContent = currentIndex + 1;
+        select.value = currentIndex;
+
+        prevBtn.disabled = (currentIndex === 0);
+        prevBtn.style.opacity = (currentIndex === 0) ? '0.4' : '1';
+        nextBtn.disabled = (currentIndex === slides.length - 1);
+        nextBtn.style.opacity = (currentIndex === slides.length - 1) ? '0.4' : '1';
+      }
+
+      window.showSlide = showSlide;
+
+      // Event Listeners
+      prevBtn.addEventListener('click', () => showSlide(currentIndex - 1));
+      nextBtn.addEventListener('click', () => showSlide(currentIndex + 1));
+      select.addEventListener('change', (e) => showSlide(parseInt(e.target.value, 10)));
+
+      // Keyboard navigation
+      window.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+        if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
+          e.preventDefault();
+          showSlide(currentIndex + 1);
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          showSlide(currentIndex - 1);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          showSlide(0);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          showSlide(slides.length - 1);
+        } else if (e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          toggleFullscreen();
+        }
+      });
+
+      function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        } else {
+          if (document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          }
+        }
+      }
+
+      fullscreenBtn.addEventListener('click', toggleFullscreen);
+
+      showSlide(0);
+    })();
+  </script>
+</body>
+</html>

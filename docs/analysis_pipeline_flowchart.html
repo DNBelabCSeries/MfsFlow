@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MfsFlow 全流程架构与分析链路全景图</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --primary: #2563eb;
+      --secondary: #0f172a;
+      --accent: #0ea5e9;
+      --bg: #f8fafc;
+      --card-bg: #ffffff;
+      --text-main: #1e293b;
+      --border: #e2e8f0;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--bg);
+      color: var(--text-main);
+    }
+    .flow-connector {
+      position: relative;
+    }
+    .flow-connector::after {
+      content: '';
+      position: absolute;
+      bottom: -24px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 2px;
+      height: 24px;
+      background: #94a3b8;
+    }
+    .flow-arrow-down::after {
+      content: '▼';
+      position: absolute;
+      bottom: -18px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 10px;
+      color: #64748b;
+    }
+    .stage-card {
+      transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      cursor: pointer;
+    }
+    .stage-card:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 12px 24px -6px rgba(0, 0, 0, 0.08), 0 4px 8px -4px rgba(0, 0, 0, 0.04);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.2rem 0.5rem;
+      border-radius: 9999px;
+      font-size: 0.7rem;
+      font-weight: 600;
+    }
+    .code-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: #f1f5f9;
+      padding: 0.15rem 0.4rem;
+      border-radius: 0.25rem;
+      border: 1px solid #e2e8f0;
+      color: #0f172a;
+      font-size: 0.75rem;
+    }
+  </style>
+</head>
+<body class="p-6 md:p-10 max-w-7xl mx-auto antialiased">
+
+  <!-- Header -->
+  <div class="mb-10 text-center">
+    <div class="inline-flex items-center gap-2 mb-3">
+      <span class="badge bg-blue-100 text-blue-700 border border-blue-200">MfsFlow Pipeline</span>
+      <span class="badge bg-purple-100 text-purple-700 border border-purple-200">Full-Length scRNA-seq</span>
+      <span class="badge bg-emerald-100 text-emerald-700 border border-emerald-200">Architecture v2.0</span>
+    </div>
+    <h1 class="text-3xl md:text-4xl font-black tracking-tight text-slate-900">数据分析流程与执行链路全景图</h1>
+    <p class="text-slate-500 mt-2 text-sm md:text-base max-w-2xl mx-auto">
+      点击任意阶段卡片可查看其内部执行逻辑、脚本调用、中间产物、BAM 标签及多线程并发分配。
+    </p>
+  </div>
+
+  <!-- Legend -->
+  <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-10 flex flex-wrap items-center justify-center gap-6 text-xs text-slate-600">
+    <div class="flex items-center gap-2 font-medium">图例说明：</div>
+    <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-blue-500"></span> Python 核心调度</div>
+    <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-500"></span> 外部加速工具 (STAR / Samtools / SeqKit)</div>
+    <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-purple-500"></span> 数据库与持久存储 (SQLite / H5AD / MEX)</div>
+    <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-500"></span> 最终交付物 (outs/)</div>
+    <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-rose-500"></span> 断点续跑支持 (--resume)</div>
+  </div>
+
+  <!-- Flowchart Vertical Timeline Layout -->
+  <div class="space-y-10 relative">
+
+    <!-- 0. Ingestion & Preflight -->
+    <div class="stage-card bg-white border border-slate-200 rounded-2xl p-6 shadow-sm relative overflow-hidden" onclick="toggleDetail('detail-0')">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex items-center gap-4">
+          <div class="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 text-xl font-bold">
+            0
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-lg font-bold text-slate-900">参数解析与环境健康探测 (Preflight)</h3>
+              <span class="badge bg-slate-100 text-slate-600">CLI & Bootstrap</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-1">验证 Python 依赖、STAR/Samtools 权限与版本、Pigz 真实压缩测试、目录与磁盘空间检查</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span class="code-pill">run_config.yaml</span>
+          <span class="code-pill">expect_id_barcode.tsv</span>
+          <span class="badge bg-slate-100 text-slate-700">展开详情 ▾</span>
+        </div>
+      </div>
+
+      <!-- Expandable Detail -->
+      <div id="detail-0" class="hidden mt-5 pt-4 border-t border-slate-100 text-xs text-slate-600 space-y-2">
+        <p>• <strong>条形码模式推断</strong>：支持内置 96 孔板（<code class="code-pill">--plate</code>）、手动样本组（<code class="code-pill">--manual</code>）、自定义引物（<code class="code-pill">--expectBarcode</code>）或留空自动发现（<code class="code-pill">Discovery Mode</code>）。</p>
+        <p>• <strong>读段模式探测</strong>：自动区分模式一（R2 较 R1 长 20bp，末端内嵌 Barcode）与模式二（等长测序，加载 <code class="code-pill">samplesheet.csv</code>）。</p>
+        <p>• <strong>排他锁机制</strong>：创建 <code class="code-pill">OutputRunLock</code>，防止并发任务覆盖写同一个输出目录。</p>
+      </div>
+    </div>
+
+    <!-- Arrow down -->
+    <div class="text-center text-slate-400 font-bold -my-5">↓</div>
+
+    <!-- 1. Filtering Stage -->
+    <div class="stage-card bg-white border border-blue-200 rounded-2xl p-6 shadow-sm relative overflow-hidden" onclick="toggleDetail('detail-1')">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex items-center gap-4">
+          <div class="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 text-xl font-bold">
+            1
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-lg font-bold text-slate-900">数据过滤与条形码识别 (Filtering)</h3>
+              <span class="badge bg-blue-100 text-blue-700">Stage: Filtering</span>
+              <span class="badge bg-rose-100 text-rose-700">可断点续跑</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-1">FASTQ 并行切片 ➔ Q30 统计与低质过滤 ➔ 提取 CB/UB ➔ 自动识别 96 孔板 ➔ 生成 UMI/Internal BAM</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span class="code-pill">SeqKit split2</span>
+          <span class="code-pill">fqfilter.py (多进程)</span>
+          <span class="badge bg-blue-50 text-blue-700">展开详情 ▾</span>
+        </div>
+      </div>
+
+      <!-- Expandable Detail -->
+      <div id="detail-1" class="hidden mt-5 pt-4 border-t border-slate-100 text-xs text-slate-600 space-y-3">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="p-3 bg-slate-50 rounded-lg border border-slate-100">
+            <span class="font-bold text-slate-800">1.1 分块 (Split)</span>
+            <p class="mt-1 text-slate-500">大文件使用 SeqKit 单遍快速流式切分；许多小文件使用直接加权批次（避免物理二次写入）。</p>
+          </div>
+          <div class="p-3 bg-slate-50 rounded-lg border border-slate-100">
+            <span class="font-bold text-slate-800">1.2 质控 (fqfilter)</span>
+            <p class="mt-1 text-slate-500">多进程并行解析，校验序列 pattern，提取 Cell Barcode 及 UMI，写出未比对 raw tagged BAM chunks。</p>
+          </div>
+          <div class="p-3 bg-slate-50 rounded-lg border border-slate-100">
+            <span class="font-bold text-slate-800">1.3 板型发现 (Discovery)</span>
+            <p class="mt-1 text-slate-500">汇聚全局 BCstats，执行 Exact 与 Hamming-1 模糊匹配候选孔板，胜出者自动载入配置。</p>
+          </div>
+        </div>
+        <p>• <strong>产物</strong>：<code class="code-pill">intermediate/tmp_merge/*.filtered.tagged.umi.bam</code> 及 <code class="code-pill">*.internal.bam</code></p>
+      </div>
+    </div>
+
+    <!-- Arrow down -->
+    <div class="text-center text-slate-400 font-bold -my-5">↓</div>
+
+    <!-- 2. Mapping Stage -->
+    <div class="stage-card bg-white border border-amber-200 rounded-2xl p-6 shadow-sm relative overflow-hidden" onclick="toggleDetail('detail-2')">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex items-center gap-4">
+          <div class="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 text-xl font-bold">
+            2
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-lg font-bold text-slate-900">参考基因组精准比对 (Mapping)</h3>
+              <span class="badge bg-amber-100 text-amber-700">Stage: Mapping</span>
+              <span class="badge bg-rose-100 text-rose-700">可断点续跑</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-1">STAR 剪接敏感双端对齐 ➔ UMI 与 Internal 序列比对 ➔ 串联写入无序 Aligned.out.bam</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span class="code-pill">STAR --runThreadN 20</span>
+          <span class="code-pill">samtools view</span>
+          <span class="badge bg-amber-50 text-amber-700">展开详情 ▾</span>
+        </div>
+      </div>
+
+      <!-- Expandable Detail -->
+      <div id="detail-2" class="hidden mt-5 pt-4 border-t border-slate-100 text-xs text-slate-600 space-y-3">
+        <div class="p-3 bg-amber-50/50 rounded-lg border border-amber-100">
+          <span class="font-bold text-amber-900">生产者-消费者管道架构：</span>
+          <div class="font-mono text-xs mt-1 text-slate-700">
+            [BAM Chunks / stream_corrector.py] ➔ 标准管道 Pipe ➔ [samtools view] ➔ [STAR --readFilesIn /dev/stdin]
+          </div>
+        </div>
+        <p>• <strong>执行顺序</strong>：依次对 UMI BAM 和 Internal BAM 执行两轮比对（避免同时加载两份 STAR 索引导致内存膨胀）。</p>
+        <p>• <strong>产物</strong>：<code class="code-pill">&lt;project&gt;.filtered.tagged.umi.Aligned.out.bam</code> 与 <code class="code-pill">&lt;project&gt;.filtered.tagged.internal.Aligned.out.bam</code></p>
+      </div>
+    </div>
+
+    <!-- Arrow down -->
+    <div class="text-center text-slate-400 font-bold -my-5">↓</div>
+
+    <!-- 3. Counting & DGE Stage -->
+    <div class="stage-card bg-white border border-purple-200 rounded-2xl p-6 shadow-sm relative overflow-hidden" onclick="toggleDetail('detail-3')">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex items-center gap-4">
+          <div class="w-12 h-12 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-center text-purple-600 text-xl font-bold">
+            3
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-lg font-bold text-slate-900">特征计数与数字表达定量 (Counting & DGE)</h3>
+              <span class="badge bg-purple-100 text-purple-700">Stage: Counting</span>
+              <span class="badge bg-rose-100 text-rose-700">可断点续跑</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-1">FeatureCounts 外显子/内含子分层注释 ➔ GeneTagged 整合 ➔ SO 排序检查 ➔ 染色体并行 Pass 1 ➔ UMI 汉明去重 ➔ MEX & H5AD</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span class="code-pill">featureCounts -p</span>
+          <span class="code-pill">_bam_sort_order</span>
+          <span class="code-pill">SQLite pass-1 store</span>
+          <span class="badge bg-purple-50 text-purple-700">展开详情 ▾</span>
+        </div>
+      </div>
+
+      <!-- Expandable Detail -->
+      <div id="detail-3" class="hidden mt-5 pt-4 border-t border-slate-100 text-xs text-slate-600 space-y-3">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="p-3 bg-slate-50 rounded-lg border border-slate-100">
+            <span class="font-bold text-slate-800">Part A: FeatureCounts & GeneTagged</span>
+            <p class="mt-1 text-slate-500">基于 GTF 生成 Exon/Intron SAF，双重注释 reads 并保留优先外显子归属；构建单分子标签 <code class="code-pill">GX</code>, <code class="code-pill">RE</code>, <code class="code-pill">CB</code>, <code class="code-pill">UB</code>。</p>
+          </div>
+          <div class="p-3 bg-slate-50 rounded-lg border border-slate-100">
+            <span class="font-bold text-slate-800">Part B: 智能排序与 DGE 矩阵</span>
+            <p class="mt-1 text-slate-500">最新优化：自动解析 Header <code class="code-pill">@HD SO</code>，遇 unsorted 直接有序调起 samtools sort，按染色体多进程抽取分子进临时 SQLite，有界工作池执行 UMI 聚类纠错。</p>
+          </div>
+        </div>
+        <p>• <strong>产物</strong>：<code class="code-pill">expression/*.exon.umi/</code>, <code class="code-pill">*.intron.umi/</code>, <code class="code-pill">*.inex.umi/</code>, <code class="code-pill">&lt;project&gt;.h5ad</code>, <code class="code-pill">*.UBcorrected.sorted.bam</code></p>
+      </div>
+    </div>
+
+    <!-- Arrow down -->
+    <div class="text-center text-slate-400 font-bold -my-5">↓</div>
+
+    <!-- 4. Summarising & Reporting Stage -->
+    <div class="stage-card bg-white border border-emerald-200 rounded-2xl p-6 shadow-sm relative overflow-hidden" onclick="toggleDetail('detail-4')">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="flex items-center gap-4">
+          <div class="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 text-xl font-bold">
+            4
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-lg font-bold text-slate-900">统计汇总与结题报告导出 (Summarising & Export)</h3>
+              <span class="badge bg-emerald-100 text-emerald-700">Stage: Summarising</span>
+              <span class="badge bg-emerald-600 text-white">交付终端</span>
+            </div>
+            <p class="text-xs text-slate-500 mt-1">计算单孔与全局深度 ➔ 饱和度曲线与基因覆盖度 ➔ 离线交互式 HTML 报告 ➔ 归拢至 outs/ 目录</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span class="code-pill">generate_stats.py</span>
+          <span class="code-pill">report.py</span>
+          <span class="badge bg-emerald-50 text-emerald-700">展开详情 ▾</span>
+        </div>
+      </div>
+
+      <!-- Expandable Detail -->
+      <div id="detail-4" class="hidden mt-5 pt-4 border-t border-slate-100 text-xs text-slate-600 space-y-2">
+        <p>• <strong>报告渲染</strong>：自适应选择 Plate 模式模板或 Manual 模式模板，嵌入 Plotly.js 离线孔板热图与小提琴图。</p>
+        <p>• <strong>成果交付区 (<code class="code-pill">outs/</code>)</strong>：自动硬链接或拷贝表达量矩阵、最终排好序的 UB-corrected BAM、HTML 质控报告、统计 TSV，并生成包含所有文件 MD5 的 <code class="code-pill">run_manifest.json</code> 交付凭据。</p>
+      </div>
+    </div>
+
+    <!-- Optional: Rust Isoform Extension Branch -->
+    <div class="mt-12 pt-8 border-t-2 border-dashed border-slate-200">
+      <div class="flex items-center gap-2 mb-4">
+        <span class="badge bg-indigo-100 text-indigo-700">进阶可选扩展 (Rust Module)</span>
+        <h3 class="text-base font-bold text-slate-800">mfs-stitcher: 全长单分子转录本剪接异构体（Isoform）定量</h3>
+      </div>
+      <div class="bg-indigo-50/60 border border-indigo-200 rounded-2xl p-5 text-xs text-slate-600 leading-relaxed">
+        直接读取上一阶段产出的 <code class="code-pill">*.UBcorrected.sorted.bam</code>，利用 Rust 多核并行构建转录本外显子区间树与剪接接头索引，将同一个 UMI 的 reads 重组为 Consensus 转录本分子并标上 <code class="code-pill">CT</code> 标签，直接产出细胞-转录本表达矩阵 <code class="code-pill">isoform_counts.tsv.gz</code> 与逐分子明细账本 <code class="code-pill">molecules.tsv.gz</code>。
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    function toggleDetail(id) {
+      const el = document.getElementById(id);
+      if (el.classList.contains('hidden')) {
+        el.classList.remove('hidden');
+      } else {
+        el.classList.add('hidden');
+      }
+    }
+  </script>
+</body>
+</html>

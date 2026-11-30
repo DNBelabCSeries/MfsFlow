@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MfsFlow 真实系统分析流水线全景图</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background-color: #f8fafc;
+      color: #1e293b;
+      margin: 0;
+      padding: 30px 20px;
+    }
+    .flow-card {
+      background: #ffffff;
+      border-radius: 16px;
+      box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.05);
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      transition: all 0.2s ease-in-out;
+    }
+    .flow-card:hover {
+      box-shadow: 0 10px 20px -3px rgba(0, 0, 0, 0.08);
+    }
+    .card-header {
+      font-size: 14.5px;
+      font-weight: 700;
+      padding: 12px 16px;
+      border-top-left-radius: 15px;
+      border-top-right-radius: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .card-body {
+      padding: 14px 16px 16px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      flex: 1;
+    }
+    .block-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      margin-bottom: 3px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .bullet-list {
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: #475569;
+      margin: 0;
+      padding-left: 12px;
+    }
+    .bullet-list li {
+      margin-bottom: 2px;
+    }
+    .output-tag {
+      margin-top: auto;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+    .code-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="max-w-[1620px] mx-auto overflow-x-auto pb-8">
+    
+    <!-- Top Bar -->
+    <div class="mb-6 flex items-center justify-between px-2">
+      <div>
+        <h1 class="text-2xl font-black text-slate-800 tracking-tight flex items-center gap-3">
+          <span class="w-3 h-7 bg-blue-600 rounded-full inline-block"></span>
+          MfsFlow 真实分析流水线架构全景图
+        </h1>
+        <p class="text-xs text-slate-500 mt-1">基于代码实际执行链路绘制 · 双通道流式解耦 · 染色体并行与 UMI 聚类定量</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <span class="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1 rounded-full">
+          MfsFlow v1.0 实际源码映射
+        </span>
+      </div>
+    </div>
+
+    <!-- Main Workflow Diagram Layout -->
+    <div class="flex items-center min-w-[1560px] relative">
+
+      <!-- ================= 1. 文库与参考基准 ================= -->
+      <div class="w-[230px] flex-shrink-0 flow-card border border-slate-200">
+        <div class="card-header bg-slate-100 text-slate-800 border-b border-slate-200">
+          <span>1. 文库与参考基准</span>
+          <span class="text-[10px] text-slate-400 font-mono">CLI & Preflight</span>
+        </div>
+        <div class="card-body">
+          <div>
+            <div class="block-title text-slate-800">测序输入数据</div>
+            <ul class="bullet-list">
+              <li>模式一：未拆分双端测序<br><span class="text-slate-400">(R2 自带 20bp 条码结构)</span></li>
+              <li>模式二：等长测序 + 样本表<br><span class="text-slate-400">(--samplesheet CSV)</span></li>
+            </ul>
+          </div>
+          <div class="pt-2 border-t border-slate-100">
+            <div class="block-title text-slate-800">孔板与条形码体系</div>
+            <ul class="bullet-list">
+              <li>显式板号 (--plate) / 手工号 (--manual)</li>
+              <li class="text-blue-600 font-semibold">• 或未指定自动发现识别<br><span class="text-slate-400 text-[10px]">(Barcode Discovery)</span></li>
+            </ul>
+          </div>
+          <div class="pt-2 border-t border-slate-100">
+            <div class="block-title text-slate-800">参考基因组体系</div>
+            <ul class="bullet-list">
+              <li>STAR 剪接索引 (<span class="code-tag">star/</span>)</li>
+              <li>基因注释 GTF (<span class="code-tag">genes.gtf</span>)</li>
+              <li class="text-slate-400 text-[10.5px]">启动预检与排他锁锁定</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Connector 1 -> 2 -->
+      <div class="w-[45px] flex-shrink-0 flex items-center justify-center">
+        <svg width="45" height="24" viewBox="0 0 45 24" fill="none">
+          <path d="M0 12H35M35 12L25 5M35 12L25 19" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+
+      <!-- ================= 2. 质控、自发现与条码分流 ================= -->
+      <div class="w-[230px] flex-shrink-0 flow-card border border-blue-200">
+        <div class="card-header bg-blue-50 text-blue-700 border-b border-blue-100">
+          <span>2. 质控过滤与分流</span>
+          <span class="text-[10px] text-blue-400 font-mono">Stage: Filtering</span>
+        </div>
+        <div class="card-body">
+          <div>
+            <div class="block-title text-slate-800">FASTQ 分块与质控</div>
+            <ul class="bullet-list">
+              <li>SeqKit 并行快速分块</li>
+              <li><span class="code-tag">fqfilter.py</span> 多进程并行</li>
+              <li>提取 CB / UMI / cDNA，Q30 过滤</li>
+            </ul>
+          </div>
+          <div class="pt-2 border-t border-slate-100">
+            <div class="block-title text-slate-800">智能板型自发现</div>
+            <p class="text-[11px] text-slate-500 leading-snug">
+              汇总全局 BCstats，执行 Exact + Hamming-1 模糊匹配，锁定候选 96 孔板。
+            </p>
+          </div>
+          <div class="pt-2 border-t border-slate-100">
+            <div class="block-title text-blue-700">条形码归属与双路分流</div>
+            <p class="text-[11px] text-slate-600 leading-snug mb-1">
+              比对 <span class="code-tag">expect_id_barcode.tsv</span>：
+            </p>
+            <ul class="bullet-list">
+              <li><span class="text-blue-600 font-bold">• 命中 umi_barcodes</span> ➔ <strong>UMI 读段</strong></li>
+              <li><span class="text-emerald-600 font-bold">• 命中 internal_barcodes</span> ➔ <strong>Internal 读段</strong></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- Connector 2 -> Fork (3A & 3B) -->
+      <div class="w-[70px] flex-shrink-0 h-[490px] relative flex items-center justify-center">
+        <span class="absolute top-[85px] left-[10px] text-[10px] font-bold text-blue-600 whitespace-nowrap">
+          UMI 读段 ↗
+        </span>
+        <span class="absolute bottom-[85px] left-[10px] text-[10px] font-bold text-emerald-600 whitespace-nowrap">
+          Internal 读段 ↘
+        </span>
+        <svg width="70" height="490" viewBox="0 0 70 490" fill="none">
+          <!-- Top curve: to 3A (center Y=115) -->
+          <path d="M0 245 C35 245 35 115 62 115" stroke="#3b82f6" stroke-width="2" fill="none"/>
+          <path d="M54 109 L64 115 L54 121" fill="#3b82f6"/>
+
+          <!-- Bottom curve: to 3B (center Y=375) -->
+          <path d="M0 245 C35 245 35 375 62 375" stroke="#10b981" stroke-width="2" fill="none"/>
+          <path d="M54 369 L64 375 L54 381" fill="#10b981"/>
+        </svg>
+      </div>
+
+      <!-- ================= Dual Tracks Group (3A/4A and 3B/4B) ================= -->
+      <div class="flex flex-col gap-6 flex-shrink-0">
+        
+        <!-- Header Banner for Dual Tracks -->
+        <div class="text-center font-bold text-xs text-slate-600 tracking-wide -mb-3 bg-slate-100 py-1 rounded-full border border-slate-200">
+          双通道物理流分流处理 (UMI 绝对计数通道 + Internal 全长覆盖通道)
+        </div>
+
+        <!-- Upper Track: 3A -> 4A (Blue Track) -->
+        <div class="flex items-center">
+          <!-- 3A. UMI 基因组比对 -->
+          <div class="w-[200px] flow-card border border-blue-200 bg-blue-50/20">
+            <div class="card-header bg-blue-50 text-blue-700 border-b border-blue-100 text-[13.5px]">
+              <span>3A. UMI 数据比对</span>
+              <span class="text-[9px] text-blue-400 font-mono">STAR</span>
+            </div>
+            <div class="card-body">
+              <ul class="bullet-list">
+                <li>BAM 流式管道传输入 STAR</li>
+                <li>STAR 剪接敏感双端对齐</li>
+                <li>附带 CB (细胞) 与 UB (UMI) 标签</li>
+              </ul>
+              <div class="output-tag bg-blue-100/70 text-blue-800 text-[10.5px]">
+                产物: <span class="font-mono text-[9.5px]">umi.Aligned.out.bam</span><br>
+                <span class="text-slate-500 font-normal">(来源于转录本 5' UMI 片段)</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Connector 3A -> 4A -->
+          <div class="w-[35px] flex-shrink-0 flex items-center justify-center">
+            <svg width="35" height="20" viewBox="0 0 35 20" fill="none">
+              <path d="M0 10H27M27 10L19 4M27 10L19 16" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <!-- 4A. UMI 特征注释 -->
+          <div class="w-[205px] flow-card border border-blue-200 bg-blue-50/20">
+            <div class="card-header bg-blue-50 text-blue-700 border-b border-blue-100 text-[13.5px]">
+              <span>4A. UMI 特征注释</span>
+              <span class="text-[9px] text-blue-400 font-mono">featureCounts</span>
+            </div>
+            <div class="card-body">
+              <ul class="bullet-list">
+                <li>featureCounts 基于 GTF SAF</li>
+                <li>区分 Exon (外显子) / Intron</li>
+                <li>赋予 XT / GX / RE 等基因特征</li>
+                <li class="text-blue-600 font-semibold">• 优先保留 Exon 归属</li>
+              </ul>
+              <div class="text-[10px] text-slate-400 mt-1 leading-snug border-t border-slate-100 pt-1.5">
+                完成 UMI 读段的基因/外显子空间定位
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Lower Track: 3B -> 4B (Green Track) -->
+        <div class="flex items-center">
+          <!-- 3B. Internal 全长比对 -->
+          <div class="w-[200px] flow-card border border-emerald-200 bg-emerald-50/20">
+            <div class="card-header bg-emerald-50 text-emerald-700 border-b border-emerald-100 text-[13.5px]">
+              <span>3B. Internal 数据比对</span>
+              <span class="text-[9px] text-emerald-400 font-mono">STAR</span>
+            </div>
+            <div class="card-body">
+              <ul class="bullet-list">
+                <li>BAM 流式管道传输入 STAR</li>
+                <li>STAR 转录本全长均匀比对</li>
+                <li>对齐跨剪接位点 (Junction)</li>
+                <li>附带 CB 细胞标签</li>
+              </ul>
+              <div class="output-tag bg-emerald-100/70 text-emerald-800 text-[10.5px]">
+                产物: <span class="font-mono text-[9.5px]">internal.Aligned.out.bam</span><br>
+                <span class="text-slate-500 font-normal">(覆盖整个 Gene Body，无 UMI)</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Connector 3B -> 4B -->
+          <div class="w-[35px] flex-shrink-0 flex items-center justify-center">
+            <svg width="35" height="20" viewBox="0 0 35 20" fill="none">
+              <path d="M0 10H27M27 10L19 4M27 10L19 16" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+
+          <!-- 4B. Internal 特征注释 -->
+          <div class="w-[205px] flow-card border border-emerald-200 bg-emerald-50/20">
+            <div class="card-header bg-emerald-50 text-emerald-700 border-b border-emerald-100 text-[13.5px]">
+              <span>4B. Internal 特征注释</span>
+              <span class="text-[9px] text-emerald-400 font-mono">featureCounts</span>
+            </div>
+            <div class="card-body">
+              <ul class="bullet-list">
+                <li>featureCounts 基于 GTF SAF</li>
+                <li>划分 Exon 与 Intron 结构覆盖</li>
+                <li>赋予 XT / GX / RE 等特征标签</li>
+                <li class="text-emerald-600 font-semibold">• 评估全长转录本覆盖</li>
+              </ul>
+              <div class="text-[10px] text-slate-400 mt-1 leading-snug border-t border-slate-100 pt-1.5">
+                完成 Internal 读段的基因/外显子空间定位
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Connector Merge (4A & 4B -> 5) -->
+      <div class="w-[70px] flex-shrink-0 h-[490px] relative flex items-center justify-center">
+        <svg width="70" height="490" viewBox="0 0 70 490" fill="none">
+          <!-- Top curve: from 4A (center Y=115) to center Y=245 -->
+          <path d="M0 115 C35 115 35 245 62 245" stroke="#3b82f6" stroke-width="2" fill="none"/>
+          <path d="M54 239 L64 245 L54 251" fill="#3b82f6"/>
+
+          <!-- Bottom curve: from 4B (center Y=375) to center Y=245 -->
+          <path d="M0 375 C35 375 35 245 62 245" stroke="#10b981" stroke-width="2" fill="none"/>
+          <path d="M54 239 L64 245 L54 251" fill="#10b981"/>
+        </svg>
+      </div>
+
+      <!-- ================= 5. 合并整合与 DGE 定量 ================= -->
+      <div class="w-[230px] flex-shrink-0 flow-card border border-purple-200 bg-purple-50/10">
+        <div class="card-header bg-purple-50 text-purple-700 border-b border-purple-100">
+          <span>5. 融合与 DGE 定量</span>
+          <span class="text-[10px] text-purple-400 font-mono">Stage: Counting</span>
+        </div>
+        <div class="card-body">
+          <div>
+            <div class="block-title text-purple-900">GeneTagged 融合与排序</div>
+            <ul class="bullet-list">
+              <li>合并 UMI/Internal 注释读段</li>
+            </ul>
+          </div>
+          <div class="pt-2 border-t border-slate-100">
+            <div class="block-title text-purple-900">两阶段高并发 DGE 定量</div>
+            <ul class="bullet-list">
+              <li><strong>Pass 1</strong>: 染色体分块并行抽取</li>
+              <li><strong>Pass 2</strong>: 有界工作池 UMI 汉明聚类纠错与绝对去重</li>
+            </ul>
+          </div>
+          <div class="output-tag bg-purple-100 text-purple-800">
+            输出: <span class="font-mono text-[10px]">MEX (exon/intron/inex)</span><br>
+            <span class="font-mono text-[10px]">.h5ad</span> + <span class="font-mono text-[10px]">UBcorrected.sorted.bam</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Connector 5 -> 6 -->
+      <div class="w-[45px] flex-shrink-0 flex items-center justify-center">
+        <svg width="45" height="24" viewBox="0 0 45 24" fill="none">
+          <path d="M0 12H35M35 12L25 5M35 12L25 19" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+
+      <!-- ================= 6. 质控统计与报告交付 ================= -->
+      <div class="w-[220px] flex-shrink-0 flow-card border border-amber-200 bg-amber-50/10">
+        <div class="card-header bg-amber-50 text-amber-800 border-b border-amber-100">
+          <span>6. 质控与交付导出</span>
+          <span class="text-[10px] text-amber-500 font-mono">Stage: Summarising</span>
+        </div>
+        <div class="card-body">
+          <div>
+            <div class="block-title text-amber-900">多维质控指标评估</div>
+            <ul class="bullet-list">
+              <li>单孔/全局读段与比对率统计</li>
+              <li>活性孔识别 (Active-well QC)</li>
+              <li>测序饱和度与 Gene body 覆盖度</li>
+            </ul>
+          </div>
+          <div class="pt-2 border-t border-slate-100">
+            <div class="block-title text-amber-900">成果归拢至交付区 (outs/)</div>
+            <ul class="bullet-list">
+              <li class="font-semibold text-slate-800">• 网页交互报告 (<span class="code-tag">*_report.html</span>)</li>
+              <li>• 表达矩阵 (<span class="code-tag">h5ad</span> / <span class="code-tag">MEX</span>)</li>
+              <li>• 比对 BAM (<span class="code-tag">*.bam & .bai</span>)</li>
+            </ul>
+          </div>
+          <div class="output-tag bg-amber-100 text-amber-800">
+            交付数据 (outs/)<br>
+            <span class="text-[10px] font-normal">单文件 HTML + 标准格式矩阵</span>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Bottom Expansion Note: Rust stitcher Isoform Extension -->
+    <div class="mt-8 pt-4 border-t border-slate-200 flex flex-col md:flex-row md:items-center justify-between text-xs text-slate-500 gap-2">
+      <div class="flex items-center gap-2">
+        <span class="w-2.5 h-2.5 bg-indigo-500 rounded-full inline-block"></span>
+        <span class="font-bold text-slate-700">进阶功能扩展 (mfs-stitcher)：</span>
+        在第 5 步产出带有 CB、UB、GX 标签的排好序 BAM 后，可无缝调用独立的 Rust 模块，重构转录本全长 Consensus CIGAR 并标定 CT 异构体，输出转录本定量 TSV (<code class="code-tag">isoform_counts.tsv.gz</code>)。
+      </div>
+      <div class="text-[11px] text-slate-400 font-mono">
+        MfsFlow Workflow Architecture v2.0
+      </div>
+    </div>
+
+  </div>
+
+</body>
+</html>

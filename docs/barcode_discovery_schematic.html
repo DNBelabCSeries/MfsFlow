@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MfsFlow 智能版型自发现原理示意图</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+      color: #1e293b;
+      margin: 0;
+      padding: 36px 20px;
+    }
+    .glass-card {
+      background: #ffffff;
+      border-radius: 20px;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.01);
+      border: 1px solid #e2e8f0;
+      transition: all 0.25s ease;
+    }
+    .glass-card:hover {
+      box-shadow: 0 16px 30px -5px rgba(0, 0, 0, 0.08);
+      transform: translateY(-2px);
+    }
+    .step-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    .arrow-divider {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #94a3b8;
+    }
+    @media (max-width: 1024px) {
+      .arrow-divider {
+        transform: rotate(90deg);
+        margin: 12px 0;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen">
+  <div class="w-full max-w-[96%] xl:max-w-[1520px] 2xl:max-w-[1680px] mx-auto space-y-8">
+    
+    <!-- Header -->
+    <div class="text-center space-y-2">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold border border-blue-200 mb-1">
+        <span>✨ 零配置自适应机制</span>
+      </div>
+      <h1 class="text-3xl font-extrabold text-slate-800 tracking-tight">智能版型自发现（Barcode Auto-Discovery）原理</h1>
+      <p class="text-sm text-slate-500 max-w-4xl mx-auto">
+        无需人工指定测序使用了哪块 96 孔板，算法通过实测条形码特征与预设板库进行特征打分，秒级锁定准确板型并开启分析。
+      </p>
+    </div>
+
+    <!-- Core Pipeline: 4 Simple Steps -->
+    <div class="grid grid-cols-1 lg:grid-cols-4 gap-4 items-stretch">
+      
+      <!-- Step 1 -->
+      <div class="glass-card p-6 flex flex-col justify-between border-t-4 border-t-blue-500">
+        <div>
+          <div class="flex items-center justify-between mb-4">
+            <span class="step-badge bg-blue-100 text-blue-700">1</span>
+            <span class="text-2xl">🧬</span>
+          </div>
+          <h3 class="text-base font-bold text-slate-800 mb-1">实测数据特征提取</h3>
+          <p class="text-xs text-blue-600 font-medium mb-3">从实测 Reads 中统计条形码</p>
+          <div class="bg-slate-50 rounded-xl p-3 text-xs text-slate-600 space-y-1.5 border border-slate-100">
+            <div class="font-semibold text-slate-700 flex items-center gap-1.5">
+              <span>📄 输入文件：</span>
+              <code class="text-[11px] text-blue-600 bg-blue-50 px-1 py-0.5 rounded">BCstats.txt</code>
+            </div>
+            <p>提取所有真实测序中出现的 Barcode 序列及各自的 Reads 频次（谁出现了？出现了几次？）。</p>
+          </div>
+        </div>
+        <div class="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-400">
+          💡 数据来自 Stage 1 过滤统计
+        </div>
+      </div>
+
+      <!-- Step 2 -->
+      <div class="glass-card p-6 flex flex-col justify-between border-t-4 border-t-amber-500">
+        <div>
+          <div class="flex items-center justify-between mb-4">
+            <span class="step-badge bg-amber-100 text-amber-700">2</span>
+            <span class="text-2xl">📚</span>
+          </div>
+          <h3 class="text-base font-bold text-slate-800 mb-1">预设板库容错比对</h3>
+          <p class="text-xs text-amber-600 font-medium mb-3">与标准 96 孔板白名单比对</p>
+          <div class="bg-slate-50 rounded-xl p-3 text-xs text-slate-600 space-y-1.5 border border-slate-100">
+            <div class="font-semibold text-slate-700 flex items-center gap-1.5">
+              <span>🎯 匹配模式：</span>
+              <span class="text-emerald-700 font-medium">双层哈希直查</span>
+            </div>
+            <p>与内置标准板（Plate 1, Plate 2... 各 96 孔序列）进行比对：</p>
+            <ul class="list-disc pl-4 text-[11px] text-slate-500 space-y-0.5">
+              <li><strong>Hamming = 0</strong>：完全一致（精准命中）</li>
+              <li><strong>Hamming = 1</strong>：允许 1 个碱基测序错配</li>
+            </ul>
+          </div>
+        </div>
+        <div class="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-400">
+          💡 双通道支持 UMI 与 Internal 序列
+        </div>
+      </div>
+
+      <!-- Step 3 -->
+      <div class="glass-card p-6 flex flex-col justify-between border-t-4 border-t-emerald-500">
+        <div>
+          <div class="flex items-center justify-between mb-4">
+            <span class="step-badge bg-emerald-100 text-emerald-700">3</span>
+            <span class="text-2xl">⚖️</span>
+          </div>
+          <h3 class="text-base font-bold text-slate-800 mb-1">双维度综合打分</h3>
+          <p class="text-xs text-emerald-600 font-medium mb-3">考核丰度与覆盖广度</p>
+          <div class="bg-slate-50 rounded-xl p-3 text-xs text-slate-600 space-y-2 border border-slate-100">
+            <div class="flex items-start gap-2">
+              <span class="text-xs">📊</span>
+              <div>
+                <strong class="text-slate-700 font-medium">维度 A (丰度)：</strong>
+                <p class="text-[11px] text-slate-500">该板总共匹配上了多少条 Reads？</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-2">
+              <span class="text-xs">🧫</span>
+              <div>
+                <strong class="text-slate-700 font-medium">维度 B (广度)：</strong>
+                <p class="text-[11px] text-slate-500">该板 96 个孔命中了几个？（防单孔假阳性）</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-400">
+          💡 广度高才是真正的目标孔板
+        </div>
+      </div>
+
+      <!-- Step 4 -->
+      <div class="glass-card p-6 flex flex-col justify-between border-t-4 border-t-purple-500">
+        <div>
+          <div class="flex items-center justify-between mb-4">
+            <span class="step-badge bg-purple-100 text-purple-700">4</span>
+            <span class="text-2xl">🏆</span>
+          </div>
+          <h3 class="text-base font-bold text-slate-800 mb-1">智能仲裁与自动生效</h3>
+          <p class="text-xs text-purple-600 font-medium mb-3">过滤杂质并锁定板型</p>
+          <div class="bg-slate-50 rounded-xl p-3 text-xs text-slate-600 space-y-1.5 border border-slate-100">
+            <div class="font-semibold text-slate-700">🚦 准入门槛：</div>
+            <ul class="list-disc pl-4 text-[11px] text-slate-500 space-y-1">
+              <li><strong>命中孔数 &ge; 2</strong>：杜绝单点测序噪音</li>
+              <li><strong>Reads &ge; 主力板 20%</strong>：过滤微量污染，支持混板</li>
+            </ul>
+            <div class="pt-1 text-[11px] text-purple-700 font-medium">
+              ➔ 自动生成下游分析白名单
+            </div>
+          </div>
+        </div>
+        <div class="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-400">
+          💡 Stage 2 & 3 无缝承接，无需重启流程
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Concrete Decision Example -->
+    <div class="glass-card p-6 border-l-4 border-l-blue-600">
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h2 class="text-lg font-bold text-slate-800">💡 直观示例：算法如何在一秒内识别混样与剔除噪音？</h2>
+          <p class="text-xs text-slate-500">假设某次测序实验同时测了 Plate 1 与 Plate 2，并伴随少量气溶胶污染（Plate 3）：</p>
+        </div>
+        <span class="px-2.5 py-1 text-xs font-semibold rounded bg-blue-100 text-blue-700">判定模拟</span>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr class="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+              <th class="py-2.5 px-3">候选板号</th>
+              <th class="py-2.5 px-3">匹配 Reads 数</th>
+              <th class="py-2.5 px-3">占比 (相对第一名)</th>
+              <th class="py-2.5 px-3">命中孔数 (共96孔)</th>
+              <th class="py-2.5 px-3">判定门槛符合度</th>
+              <th class="py-2.5 px-3">最终判决</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr class="bg-emerald-50/40 hover:bg-emerald-50/70">
+              <td class="py-3 px-3 font-bold text-slate-800">Plate 1 (主力板)</td>
+              <td class="py-3 px-3 font-medium text-emerald-700">10,000,000</td>
+              <td class="py-3 px-3">100% (最高)</td>
+              <td class="py-3 px-3 font-semibold text-slate-700">95 / 96 孔</td>
+              <td class="py-3 px-3 text-emerald-600 font-medium">✅ 孔数&ge;2 且 Reads&ge;20%</td>
+              <td class="py-3 px-3">
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                  <span>✔ 当选 (主样本)</span>
+                </span>
+              </td>
+            </tr>
+            <tr class="bg-emerald-50/40 hover:bg-emerald-50/70">
+              <td class="py-3 px-3 font-bold text-slate-800">Plate 2 (混样板)</td>
+              <td class="py-3 px-3 font-medium text-emerald-700">3,200,000</td>
+              <td class="py-3 px-3">32% (&gt;20%)</td>
+              <td class="py-3 px-3 font-semibold text-slate-700">92 / 96 孔</td>
+              <td class="py-3 px-3 text-emerald-600 font-medium">✅ 孔数&ge;2 且 Reads&ge;20%</td>
+              <td class="py-3 px-3">
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                  <span>✔ 当选 (混合板自动识别)</span>
+                </span>
+              </td>
+            </tr>
+            <tr class="bg-rose-50/40 hover:bg-rose-50/70">
+              <td class="py-3 px-3 font-bold text-slate-800">Plate 3 (微量串孔/噪音)</td>
+              <td class="py-3 px-3 font-medium text-rose-600">18,000</td>
+              <td class="py-3 px-3">0.18% (&lt;20%)</td>
+              <td class="py-3 px-3 font-semibold text-slate-700">1 / 96 孔</td>
+              <td class="py-3 px-3 text-rose-600 font-medium">❌ 孔数&lt;2 且 占比远低于20%</td>
+              <td class="py-3 px-3">
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800">
+                  <span>✖ 淘汰 (判定为假阳性噪音)</span>
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 3 Core Design Rules Summary Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="glass-card p-5 bg-gradient-to-br from-white to-blue-50/30">
+        <div class="text-blue-600 font-bold text-sm mb-1 flex items-center gap-1.5">
+          <span>🛡️ 规则一：孔数防伪</span>
+        </div>
+        <p class="text-xs text-slate-600 leading-relaxed">
+          即使某个非目标板的某个孔由于引物二聚体 Reads 很高，但<strong>仅命中 1 个孔无论 Reads 多多都直接剔除</strong>，只有整张板多个孔位都有信号才是真正的生物学样本。
+        </p>
+      </div>
+
+      <div class="glass-card p-5 bg-gradient-to-br from-white to-emerald-50/30">
+        <div class="text-emerald-600 font-bold text-sm mb-1 flex items-center gap-1.5">
+          <span>🤝 规则二：混板兼容</span>
+        </div>
+        <p class="text-xs text-slate-600 leading-relaxed">
+          采用动态相对比例门槛（主力板的 20%），当一次测序池中<strong>混合了多张板（Multiplexed Plates）</strong>时，算法能够自动同时保留所有合法板，无漏网之鱼。
+        </p>
+      </div>
+
+      <div class="glass-card p-5 bg-gradient-to-br from-white to-purple-50/30">
+        <div class="text-purple-600 font-bold text-sm mb-1 flex items-center gap-1.5">
+          <span>⚡ 规则三：极速闭环</span>
+        </div>
+        <p class="text-xs text-slate-600 leading-relaxed">
+          采用双层通配符哈希表，<strong>几十万条实测条形码在 1 秒内完成匹配</strong>；识别结果自动转化为下游比对和定量的白名单，用户真正实现“无脑一键投递运行”。
+        </p>
+      </div>
+    </div>
+
+    <!-- Footer / Path Info -->
+    <div class="text-center text-xs text-slate-400 py-2">
+      MfsFlow 核心算法设计 · 脚本路径：<code class="text-slate-500">mfsflow/barcode_discovery.py</code>
+    </div>
+
+  </div>
+</body>
+</html>
