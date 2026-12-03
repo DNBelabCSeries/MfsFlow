@@ -113,7 +113,7 @@ cp gencode.v44.annotation.gtf /path/to/reference/genes/genes.gtf
 # Build STAR index
 STAR --runMode genomeGenerate \
      --genomeDir /path/to/reference/star \
-     --genomeFastaFiles /path/to/reference/gencode.v44.primary_assembly.fa \
+     --genomeFastaFiles gencode.v44.primary_assembly.fa \
      --sjdbGTFfile /path/to/reference/genes/genes.gtf \
      --runThreadN 20
 ```

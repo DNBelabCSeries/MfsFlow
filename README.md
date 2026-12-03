@@ -241,14 +241,17 @@ mfsflow \
 Download the genome sequence (FASTA) and gene annotation (GTF) files from [GENCODE](https://www.gencodegenes.org).
 
 ```bash
+mkdir -p /path/to/reference/star /path/to/reference/genes
+cp /path/to/genes.gtf /path/to/reference/genes/genes.gtf
+
 STAR --runMode genomeGenerate \
-     --genomeDir /path/to/star_index \
+     --genomeDir /path/to/reference/star \
      --genomeFastaFiles /path/to/genome.fa \
-     --sjdbGTFfile /path/to/genes.gtf \
+     --sjdbGTFfile /path/to/reference/genes/genes.gtf \
      --runThreadN 20
 ```
 
-The pipeline expects STAR index at `<genomeDir>/star` and GTF at `<genomeDir>/genes/genes.gtf` or `<genomeDir>/genes/genes.gtf.gz`.
+Use `--genomeDir /path/to/reference` for analysis. The pipeline accepts `genes/genes.gtf` or `genes/genes.gtf.gz` alongside the `star/` index. See [compatible reference layouts](docs/configuration.md#reference-database-layout).
 
 ## 🤝 Contributing
 

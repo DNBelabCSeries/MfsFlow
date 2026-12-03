@@ -29,7 +29,6 @@ def build_parser():
         epilog=(
             "New run: --fastqs, --genomeDir, and --sample are required; "
             "the default start stage is Filtering.\n"
-            "Reference setup: use mfsflow mkref --help.\n"
             "Resume: use --resume --outdir PROJECT_DIR --stage STAGE; "
             "saved inputs and barcode tables are reused.\n"
             "Read layout: R2=R1+20 uses the embedded barcode; equal-length R1/R2 "
@@ -138,11 +137,6 @@ def main(argv=None):
         argv (list, optional): Command-line arguments. Defaults to sys.argv.
     """
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv and argv[0] == "mkref":
-        from mfsflow.mkref import main as mkref_main
-
-        return mkref_main(argv[1:])
-
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.threads is not None and args.threads < 1:
