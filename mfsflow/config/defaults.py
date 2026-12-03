@@ -70,17 +70,24 @@ DEFAULT_CONFIG = {
         # Parallel pre-correction lets STAR consume corrected BAM chunks
         # directly instead of waiting on one Python streaming producer.
         "stream_bc_correction": False,
+        # Write corrected BAMs directly for samplesheets with a fixed ID map.
+        "direct_fixed_barcode_bam": True,
         # Opt in to dropping unassigned reads before Mapping while preserving
         # their pair count for Unused BC stats.
         "drop_unassigned_bc": False,
         # Process independent Internal/UMI featureCounts BAMs concurrently.
         "parallel_counting_postprocess": True,
+        # Use the compatible Rust fusion for hybrid counting when available.
+        "fused_counting_dge": True,
         "tmp_root": None,
         "tool_cache": None,
         "min_free_gb": 5,
         "disk_space_multiplier": 4.0,
-        # Optional cap for DGE counting and UMI-clustering workers.
+        # Optional worker cap for Python and Rust DGE.
         "max_dge_workers": None,
+        # Optional controls for samtools sort in fused count-dge.
+        "bam_sort_threads": None,
+        "bam_sort_memory_mb": None,
         # Optional wall-clock limit for each corrector -> STAR stream.
         "mapping_timeout_sec": None,
     },

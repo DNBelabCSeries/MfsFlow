@@ -22,7 +22,8 @@ from string import Template
 import re
 
 from mfsflow import __version__
-from mfsflow.path_layout import config_dir, expression_dir, outputs_dir, stats_dir
+from mfsflow.path_layout import config_dir, expression_dir, outputs_dir, stage_state_dir, stats_dir
+from mfsflow.read_stats import load_read_stats
 
 logger = logging.getLogger(__name__)
 
@@ -1078,7 +1079,36 @@ def _config_file_section(sequence_files):
     )
 
 
-def _build_config_summary_html(config):
+def _load_counting_execution(sample_outdir, project):
+    state_dir = Path(stage_state_dir(sample_outdir))
+    if not (state_dir / "Counting.success").is_file():
+        return {}
+    try:
+        payload = json.loads((state_dir / "Counting.manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or (
+        payload.get("project"), payload.get("stage"), payload.get("status")
+    ) != (project, "Counting", "success"):
+        return {}
+    execution = payload.get("execution")
+    if not isinstance(execution, dict):
+        return {}
+    path = Path(stats_dir(sample_outdir)) / f"{project}.read_stats.json"
+    if path.is_file():
+        try:
+            qc = load_read_stats(path)
+        except RuntimeError as exc:
+            logger.warning("Unable to display coverage sampling settings: %s", exc)
+        else:
+            for key in ("coverage_umi_sample_fraction", "coverage_internal_sample_fraction"):
+                fraction = qc.get(key)
+                if type(fraction) in (float, int) and 0 <= fraction <= 1:
+                    execution[key] = fraction
+    return execution
+
+
+def _build_config_summary_html(config, counting_execution=None):
     """Build a readable, sectioned configuration summary for the report.
 
     This fully replaces the previous raw ``json.dumps`` dump: internal keys
@@ -1096,6 +1126,12 @@ def _build_config_summary_html(config):
     counting = config.get("counting_opts") or {}
     performance = config.get("performance_opts") or {}
     tools = config.get("tool_versions") or {}
+    execution = counting_execution or {}
+    backend_labels = {
+        "rust_count_dge": "Rust (mfs-accel count-dge)",
+        "featurecounts_dge": "featureCounts + DGE",
+        "featurecounts_matrix_only": "featureCounts + DGE (matrix only)",
+    }
 
     requested_type = str(sample.get("sample_type") or "Unknown").strip()
     discovered_type = str(sample.get("discovered_sample_type") or "").strip()
@@ -1144,6 +1180,9 @@ def _build_config_summary_html(config):
         ("Minimum UMIs", well_qc.get("min_umis"), {}),
     ]
     counting_rows = [
+        ("Counting backend used", backend_labels.get(str(execution.get("backend")), "Not recorded"), {}),
+        ("Counting strategy", execution.get("strategy"), {}),
+        ("Counting workers used", execution.get("counting_threads"), {}),
         ("Introns", counting.get("introns"), {}),
         ("Main strand", counting.get("strand"), {}),
         ("Internal strand", counting.get("internal_strand"), {}),
@@ -1152,6 +1191,12 @@ def _build_config_summary_html(config):
         ("Gene-body max reads", counting.get("gene_body_max_reads"), {}),
         ("Gene-body seed", counting.get("gene_body_sample_seed"), {}),
     ]
+    for label, key in (
+        ("UMI gene-body sampling fraction", "coverage_umi_sample_fraction"),
+        ("Internal gene-body sampling fraction", "coverage_internal_sample_fraction"),
+    ):
+        if key in execution:
+            counting_rows.append((label, f"{execution[key] * 100:.6g}%", {}))
     make_sorted_bam = _config_bool(config.get("make_sorted_bam"), default=False)
     make_ub_bam = _config_bool(config.get("make_ub_bam"), default=False)
     output_rows = [
@@ -1165,6 +1210,7 @@ def _build_config_summary_html(config):
         ),
     ]
     performance_rows = [
+        ("Fused Counting requested", _config_bool(performance.get("fused_counting_dge"), default=True), {}),
         ("Streaming BC correction", performance.get("stream_bc_correction"), {}),
         (
             "Parallel counting post-process",
@@ -1172,12 +1218,27 @@ def _build_config_summary_html(config):
             {},
         ),
         ("Maximum DGE workers", performance.get("max_dge_workers"), {}),
+        ("BAM sort thread cap configured", performance.get("bam_sort_threads"), {}),
+        ("BAM sort memory configured (MiB per thread)", performance.get("bam_sort_memory_mb"), {}),
         ("Minimum free disk", performance.get("min_free_gb"), {}),
         ("Disk multiplier", performance.get("disk_space_multiplier"), {}),
         ("Mapping timeout", performance.get("mapping_timeout_sec"), {}),
         ("Temporary root", performance.get("tmp_root"), {"code": True}),
         ("Tool cache", performance.get("tool_cache"), {"code": True}),
     ]
+    bam_sort = execution.get("bam_sort")
+    if isinstance(bam_sort, dict):
+        performance_rows.extend([
+            ("BAM sort threads used", bam_sort.get("threads"), {}),
+            ("BAM sort memory used (MiB per thread)",
+             bam_sort.get("memory_mb_per_thread") or "samtools default", {}),
+        ])
+    if execution.get("writeback_profile"):
+        performance_rows.append(
+            ("Pass 2 profiling requested",
+             "diagnostics/partial/logs/pipeline.log" if failed else "diagnostics/logs/pipeline.log",
+             {"code": True})
+        )
     reference_rows = [
         ("STAR index", reference.get("STAR_index"), {"code": True}),
         ("GTF file", reference.get("GTF_file"), {"code": True}),
@@ -1436,11 +1497,13 @@ def _copy_snapshot_file(src, dst):
     return True
 
 
-def export_diagnostics_to_outs(sample_outdir, outs_dir, project, include_config=False):
+def export_diagnostics_to_outs(sample_outdir, outs_dir, project, include_config=False, *, partial=False):
     """Copy a stable diagnostic snapshot without modifying resume inputs."""
     sample_outdir = Path(sample_outdir)
     outs_dir = Path(outs_dir)
     diagnostic_root = outs_dir / "diagnostics"
+    if partial:
+        diagnostic_root = diagnostic_root / "partial"
     copied = []
 
     fixed_files = [
@@ -1453,6 +1516,10 @@ def export_diagnostics_to_outs(sample_outdir, outs_dir, project, include_config=
             copied.append(str(dst))
 
     stage_dir = sample_outdir / "logs" / "stages"
+    # Drop the previous snapshot when a restart invalidated Counting.
+    for filename in ("Counting.manifest.json", "Counting.success"):
+        if not (stage_dir / filename).is_file():
+            (diagnostic_root / "stages" / filename).unlink(missing_ok=True)
     if stage_dir.exists():
         for src in sorted(stage_dir.iterdir()):
             dst = diagnostic_root / "stages" / src.name
@@ -1484,7 +1551,7 @@ def _file_sha256(path):
     return digest.hexdigest()
 
 
-def write_run_manifest(outs_dir, project, config, status, report_path):
+def write_run_manifest(outs_dir, project, config, status, report_path, *, counting_execution=None):
     """Write a machine-readable inventory and provenance record for exported outputs."""
     outs_dir = Path(outs_dir)
     manifest_name = "run_manifest.json" if status == "success" else "partial_run_manifest.json"
@@ -1511,6 +1578,7 @@ def write_run_manifest(outs_dir, project, config, status, report_path):
         "analysis_error": config.get("_analysis_error") if status != "success" else None,
         "tool_versions": config.get("tool_versions", {}),
         "reference": config.get("reference", {}),
+        "counting_execution": counting_execution or None,
         "artifacts": artifacts,
     }
     temporary = manifest_path.with_name(f".{manifest_path.name}.{os.getpid()}.tmp")
@@ -1976,7 +2044,8 @@ def generate_multi_report(name, outdir, config):
     combined_context['input_csv_data'] = config.get('csv_content', '')
     config_for_display = config.copy()
     config_for_display.pop('csv_content', None)
-    combined_context['config_summary_html'] = _build_config_summary_html(config_for_display)
+    counting_execution = _load_counting_execution(sample_outdir, name)
+    combined_context['config_summary_html'] = _build_config_summary_html(config_for_display, counting_execution)
 
     # Handle Plotly JS loading
     plotly_candidates = [
@@ -2069,13 +2138,13 @@ def generate_multi_report(name, outdir, config):
             partial_manifest = outs_dir / "partial_run_manifest.json"
             if partial_manifest.exists():
                 partial_manifest.unlink()
-            write_run_manifest(outs_dir, name, config, "success", out_file)
+            write_run_manifest(outs_dir, name, config, "success", out_file, counting_execution=counting_execution)
         else:
             # A partial report is useful even if copying diagnostics later
             # fails, and it never replaces the last successful report.
             os.replace(tmp_file, out_file)
-            export_diagnostics_to_outs(sample_outdir, outs_dir, name, include_config=True)
-            write_run_manifest(outs_dir, name, config, "failed", out_file)
+            export_diagnostics_to_outs(sample_outdir, outs_dir, name, include_config=True, partial=True)
+            write_run_manifest(outs_dir, name, config, "failed", out_file, counting_execution=counting_execution)
             logger.info("Analysis is incomplete; only diagnostic snapshots were exported.")
     finally:
         if tmp_file.exists():

@@ -415,6 +415,50 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
     )
     mfs_accel_exec = resolve_mfs_accel(config) if use_rust_filtering else None
 
+    performance_opts = config.get("performance_opts") or {}
+    expect_id_barcode_file = os.path.join(config_dir(out_dir), "expect_id_barcode.tsv")
+    fixed_barcode_direct = False
+    if (
+        mfs_accel_exec
+        and config.get("barcode_source") == "samplesheet_barcode"
+        and config.get("sample", {}).get("sample_type", "").lower() in {"manual", "auto", "custom", "external"}
+        and fastq_groups
+        and all(group.get("barcode") for group in fastq_groups)
+        and os.path.isfile(expect_id_barcode_file)
+        and _config_bool(performance_opts.get("direct_fixed_barcode_bam"), default=True)
+        and not _config_bool(performance_opts.get("stream_bc_correction"))
+        and not _config_bool(performance_opts.get("drop_unassigned_bc"))
+    ):
+        command = "fqfilter-stream" if use_rust_streaming and not direct_samplesheet_groups else "fqfilter"
+        help_output = subprocess.run(
+            [mfs_accel_exec, command, "--help"], capture_output=True, text=True, env=exec_env,
+        )
+        fixed_barcode_direct = (
+            help_output.returncode == 0 and "--split-fixed-barcodes" in help_output.stdout
+        )
+
+    def fixed_outputs(suffixes, source):
+        return [
+            os.path.join(tmp_merge_path, f"{project}{suffix}.filtered.tagged.{source}.bam")
+            for suffix in suffixes
+        ]
+
+    def enable_fixed_outputs(spec, suffixes, key):
+        umi_outputs = fixed_outputs(suffixes, "umi")
+        spec[key] = umi_outputs[0] if key == "out_bam" else umi_outputs
+        spec["fixed_barcode_split"] = {
+            "idmap": expect_id_barcode_file,
+            "out_internal_bams": fixed_outputs(suffixes, "internal"),
+        }
+
+    if fixed_barcode_direct:
+        # Samplesheet FASTQ groups always contain both mates. There is no
+        # raw BAM for the legacy read-layout probe below.
+        if config.get("read_layout") != "PE":
+            config["read_layout"] = "PE"
+            persist_run_config(config, yaml_file)
+        log_info("Writing corrected UMI and Internal BAMs directly from samplesheet FASTQs.")
+
     direct_group_batches = []
     ran_streaming_filter = False
     if direct_samplesheet_groups:
@@ -444,11 +488,15 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                 project,
                 num_threads,
             )
+            stream_command = [mfs_accel_exec, "fqfilter-stream"]
+            if fixed_barcode_direct:
+                enable_fixed_outputs(stream_spec, chunk_suffixes, "out_bams")
+                stream_command.append("--split-fixed-barcodes")
             stream_spec_path = os.path.join(tmp_merge_path, f"{project}.fqfilter_stream_spec.json")
             try:
                 with open(stream_spec_path, "w", encoding="utf-8") as handle:
                     json.dump(stream_spec, handle)
-                run_stage_cmd([mfs_accel_exec, "fqfilter-stream", "--spec", stream_spec_path], "fqfilter-stream")
+                run_stage_cmd(stream_command + ["--spec", stream_spec_path], "fqfilter-stream")
             finally:
                 if os.path.exists(stream_spec_path):
                     os.remove(stream_spec_path)
@@ -502,11 +550,15 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                             group_start=start,
                             group_end=end,
                         )
+                        if fixed_barcode_direct:
+                            enable_fixed_outputs(spec_payload, [suffix], "out_bam")
                         spec_path = os.path.join(tmp_merge_path, f"{project}{suffix}.fqfilter_spec.json")
                         with open(spec_path, "w", encoding="utf-8") as handle:
                             json.dump(spec_payload, handle)
                         spec_paths.append(spec_path)
                         cmd = [mfs_accel_exec, "fqfilter", "--spec", spec_path]
+                        if fixed_barcode_direct:
+                            cmd.append("--split-fixed-barcodes")
                     else:
                         cmd = [python_exec, resolve_script("fqfilter.py"), yaml_file, pigz, suffix]
                         cmd.extend(["--pigz-threads", str(fqfilter_pigz_threads)])
@@ -558,8 +610,6 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
         pipeline_modules.merge_bam_stats(tmp_merge_path, project, analysis_dir, yaml_file, samtools)
 
     bc_bin_table = os.path.join(barcode_dir(analysis_dir), f"{project}.BCbinning.txt")
-    expect_id_barcode_file = os.path.join(config_dir(out_dir), "expect_id_barcode.tsv")
-
     if config.get("barcode_source") == "samplesheet_barcode":
         if config.get("sample", {}).get("sample_type", "").lower() == "discover":
             log_info("Samplesheet + discover: detecting sample type from injected barcode read counts")
@@ -575,6 +625,14 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
         log_info("Running Barcode Detection")
         run_stage_cmd([python_exec, resolve_script("barcode_detection.py"), yaml_file], "BCdetection")
         bc_bin_for_correction = bc_bin_table
+
+    if fixed_barcode_direct:
+        umi_chunks = fixed_outputs(chunk_suffixes, "umi")
+        int_chunks = fixed_outputs(chunk_suffixes, "internal")
+        for path in umi_chunks + int_chunks:
+            if not os.path.isfile(path):
+                raise FileNotFoundError(f"Expected direct-output BAM not found: {path}")
+        return umi_chunks, int_chunks
 
     umi_chunks = []
     int_chunks = []

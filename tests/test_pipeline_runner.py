@@ -38,7 +38,7 @@ class PipelineRunnerTests(unittest.TestCase):
             config_path, config = self.write_config(tmpdir)
             events = []
 
-            def record_success(_runtime, stage):
+            def record_success(_runtime, stage, **_kwargs):
                 events.append(f"record:{stage}")
                 return stage
 

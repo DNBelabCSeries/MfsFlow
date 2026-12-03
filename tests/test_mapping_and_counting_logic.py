@@ -27,7 +27,11 @@ from mfsflow.scripts.dge_analysis import (
 )
 from mfsflow.scripts.read_utils import is_pair_representative
 from mfsflow.scripts.run_featurecounts import (
+    _best_intron_assignment,
+    _samtools_postprocess_pipe,
     _config_bool,
+    _effective_intron_is_reverse,
+    _fragment_introns,
     _load_prefiltered_unused_bc_reads,
     _resolve_mfs_accel,
     build_featurecounts_cmd,
@@ -39,6 +43,8 @@ from mfsflow.scripts.run_featurecounts import (
     update_read_stats,
 )
 from mfsflow.path_layout import stage_state_dir
+from mfsflow.scripts.run_fused_count_dge import build_fused_count_dge_spec
+from mfsflow.stages.counting import run_counting_stage
 from mfsflow.stages.mapping import run_mapping_stage
 
 
@@ -286,6 +292,31 @@ class MappingAndCountingLogicTests(unittest.TestCase):
         producer.kill.assert_called_once()
         consumer.kill.assert_called_once()
 
+    def test_samtools_pipe_rejects_partial_output(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory, "samtools")
+            tool.write_text("#!/bin/sh\nif [ \"$1\" = read ]; then echo record; exit \"$2\"; fi\n"
+                            'cat > "$6"\nexit "${WRITER_RC:-0}"\n')
+            tool.chmod(0o755)
+            target = Path(directory, "result.bam")
+            target.write_bytes(b"previous")
+            for input_rc, output_rc in [(9, 0), (0, 8), (0, 0)]:
+                def run():
+                    with _samtools_postprocess_pipe([str(tool), "read", str(input_rc)], str(target), 1) as (src, dst):
+                        for line in src:
+                            dst.write(line)
+                with mock.patch.dict(os.environ, WRITER_RC=str(output_rc)):
+                    if input_rc or output_rc:
+                        with self.assertRaises(subprocess.CalledProcessError) as error:
+                            run()
+                        self.assertEqual(error.exception.returncode, input_rc or output_rc)
+                        self.assertEqual(target.read_bytes(), b"previous")
+                    else:
+                        run()
+                        self.assertEqual(target.read_bytes(), b"record\n")
+                self.assertEqual(set(os.listdir(directory)), {"result.bam", "samtools"})
+
     def test_mapping_resume_uses_filtering_manifest_after_tmp_root_change(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             outdir = os.path.join(tmpdir, "XPRESS_PROCESSING")
@@ -293,6 +324,9 @@ class MappingAndCountingLogicTests(unittest.TestCase):
             new_tmp = os.path.join(tmpdir, "new-tmp")
             os.makedirs(old_tmp)
             os.makedirs(new_tmp)
+            for suffix in ("raw.tagged", "filtered.tagged.umi", "filtered.tagged.internal"):
+                with open(os.path.join(new_tmp, f"sample.stale.{suffix}.bam"), "wb") as f:
+                    f.write(b"stale")
             raw_bam = os.path.join(old_tmp, "sample.group_000.raw.tagged.bam")
             with open(raw_bam, "wb") as handle:
                 handle.write(b"BAM")
@@ -678,6 +712,255 @@ class MappingAndCountingLogicTests(unittest.TestCase):
             for r in results:
                 if os.path.exists(r[2]):
                     os.remove(r[2])
+
+    def test_effective_intron_is_reverse_flips_paired_r2_for_stranded_intron(self):
+        r1 = SimpleNamespace(is_paired=True, is_read2=False, is_reverse=False)
+        r2 = SimpleNamespace(is_paired=True, is_read2=True, is_reverse=True)
+        intron_index = {("chr1", "+", 0): [(100, 300, "G1")]}
+        intron_starts = {("chr1", "+", 0): [100]}
+
+        self.assertEqual(
+            _best_intron_assignment(
+                "chr1", [(120, 140)], 1, _effective_intron_is_reverse(r1), intron_index, intron_starts
+            ),
+            ("G1", "Intron"),
+        )
+        self.assertEqual(
+            _best_intron_assignment(
+                "chr1", [(180, 200)], 1, _effective_intron_is_reverse(r2), intron_index, intron_starts
+            ),
+            ("G1", "Intron"),
+        )
+
+    def test_hybrid_intron_pairs_preserve_order_and_resolve_combined_overlap(self):
+        def sam(name, flag, pos):
+            return f"{name}\t{flag}\tchr1\t{pos}\t60\t20M\t=\t0\t0\t*\t*\tXS:Z:Unassigned_NoFeatures\n"
+
+        # Interleaved pairs force the lookup for separated mates. The tie
+        # and the reverse-order pair take the adjacent fast path.
+        rows = [sam("r2", 99, 10), sam("r1", 99, 105), sam("r2", 147, 105),
+                sam("r1", 147, 10), sam("tie", 99, 105), sam("tie", 147, 205),
+                sam("winner", 147, 218), sam("winner", 99, 105)]
+        index = {("chr1", "+", 0): [(100, 150, "A"), (200, 225, "B")]}
+        results = list(_fragment_introns(rows, lambda: iter(rows), 1, index, {}))
+        self.assertEqual([row for row, call in results], rows)
+        self.assertEqual([call for row, call in results],
+                         [("A", "Intron")] * 4 + [(None, "Ambiguity")] * 2 + [("A", "Intron")] * 2)
+
+    def test_rust_serial_postprocess_stops_after_first_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = [(label, os.path.join(directory, label), 1) for label in ("Internal", "UMI")]
+            def start(cmd):
+                for opt in ("--output", "--stats-out"):
+                    with open(cmd[cmd.index(opt) + 1], "w") as handle:
+                        handle.write("partial")
+                return mock.Mock(wait=mock.Mock(return_value=7), poll=mock.Mock(return_value=7))
+            with mock.patch("mfsflow.scripts.run_featurecounts.subprocess.Popen", side_effect=start) as launch:
+                with self.assertRaisesRegex(RuntimeError, "Internal rc=7"):
+                    run_rust_fc_postprocessing("accel", outputs, 4, None, None, False,
+                                               {"Internal": 0, "UMI": 0}, 42, parallel=False)
+            launch.assert_called_once()
+            self.assertEqual(os.listdir(directory), [])
+
+    def test_run_rust_fc_postprocessing_respects_parallel_false_and_single_thread(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            internal = os.path.join(tmpdir, "internal.bam")
+            umi = os.path.join(tmpdir, "umi.bam")
+            for path in (internal, umi):
+                with open(path, "wb") as handle:
+                    handle.write(b"DATA")
+
+            active_counts = []
+            current_active = [0]
+            launched = []
+
+            class FakeSeqProc:
+                def __init__(self, cmd):
+                    current_active[0] += 1
+                    active_counts.append(current_active[0])
+                    launched.append(cmd)
+                    self.returncode = 0
+                    out_bam = cmd[cmd.index("--output") + 1]
+                    stats_json = cmd[cmd.index("--stats-out") + 1]
+                    source = cmd[cmd.index("--source-label") + 1]
+                    with open(out_bam, "wb") as handle:
+                        handle.write(b"OUTBAM")
+                    with open(stats_json, "w", encoding="utf-8") as handle:
+                        json.dump({"read_stats": {source: {"Exon": 1}}, "coverage": [0.0] * 100, "coverage_reads": 0}, handle)
+
+                def poll(self):
+                    return self.returncode
+
+                def wait(self):
+                    current_active[0] -= 1
+                    return self.returncode
+
+            with mock.patch("mfsflow.scripts.run_featurecounts.subprocess.Popen", side_effect=FakeSeqProc):
+                results = run_rust_fc_postprocessing(
+                    "/usr/local/bin/mfs-accel",
+                    [("Internal", internal, 0), ("UMI", umi, 1)],
+                    4,
+                    None,
+                    None,
+                    False,
+                    {"Internal": 0.0, "UMI": 0.0},
+                    42,
+                    parallel=False,
+                )
+            self.assertEqual(active_counts, [1, 1])
+            self.assertEqual(launched[0][launched[0].index("--threads") + 1], "4")
+            for r in results:
+                if os.path.exists(r[2]):
+                    os.remove(r[2])
+
+            active_counts.clear()
+            launched.clear()
+            with mock.patch("mfsflow.scripts.run_featurecounts.subprocess.Popen", side_effect=FakeSeqProc):
+                results = run_rust_fc_postprocessing(
+                    "/usr/local/bin/mfs-accel",
+                    [("Internal", internal, 0), ("UMI", umi, 1)],
+                    1,
+                    None,
+                    None,
+                    False,
+                    {"Internal": 0.0, "UMI": 0.0},
+                    42,
+                    parallel=True,
+                )
+            self.assertEqual(active_counts, [1, 1])
+            self.assertEqual(launched[0][launched[0].index("--threads") + 1], "1")
+            for r in results:
+                if os.path.exists(r[2]):
+                    os.remove(r[2])
+
+    def test_counting_stage_dispatches_fused_or_fallback(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runtime = SimpleNamespace(
+                project="proj",
+                analysis_dir=tmpdir,
+                yaml_file=os.path.join(tmpdir, "run_config.yaml"),
+                python_exec="python3",
+                tools=SimpleNamespace(samtools="samtools"),
+                resolve_script=lambda name: name,
+                config={
+                    "make_stats": True,
+                    "counting_opts": {"featurecounts_strategy": "hybrid"},
+                    "performance_opts": {"fused_counting_dge": True},
+                },
+            )
+            for options, capability, expected in (
+                ({
+                    "make_sorted_bam": True,
+                    "num_threads": 8,
+                    "performance_opts": {"max_dge_workers": 4, "bam_sort_threads": 6, "bam_sort_memory_mb": 32},
+                }, True, "fused"),
+                ({}, True, "fused"),
+                ({"counting_opts": {"featurecounts_strategy": "two_pass"}}, True, "matrix"),
+                ({"performance_opts": {"fused_counting_dge": False}}, True, "legacy"),
+                ({"performance_opts": {"use_rust_dge": False}, "make_sorted_bam": True}, True, "legacy"),
+                ({"make_ub_bam": True}, False, "legacy"),
+                ({}, False, "matrix"),
+            ):
+                with self.subTest(options=options, capability=capability):
+                    runtime.config = {"make_stats": True, **options}
+                    calls = []
+                    probe = SimpleNamespace(
+                        stdout="reference_dictionary_validation" if capability else "",
+                        returncode=0,
+                    )
+                    with mock.patch("mfsflow.stages.counting.resolve_mfs_accel", return_value="/mfs-accel"), mock.patch(
+                        "mfsflow.stages.counting.subprocess.run", return_value=probe
+                    ):
+                        execution = run_counting_stage(runtime, lambda cmd, _label: calls.append(cmd))
+                    if expected == "fused":
+                        self.assertEqual(execution["backend"], "rust_count_dge")
+                        if options.get("make_sorted_bam"):
+                            self.assertEqual(execution["counting_threads"], 4)
+                            self.assertEqual(execution["bam_sort"], {"threads": 4, "memory_mb_per_thread": 32})
+                        else:
+                            self.assertNotIn("bam_sort", execution)
+                        self.assertEqual(len(calls), 1)
+                        self.assertEqual(calls[0][1], "run_fused_count_dge.py")
+                        self.assertEqual(calls[0][-2:], ["--accelerator", "/mfs-accel"])
+                    else:
+                        self.assertEqual(
+                            execution["backend"], "featurecounts_dge" if expected == "legacy" else "featurecounts_matrix_only"
+                        )
+                        self.assertEqual(calls[0][1], "run_featurecounts.py")
+                        self.assertEqual("--matrix-only" in calls[0], expected == "matrix")
+                        if expected == "legacy":
+                            self.assertEqual(calls[1][1], "dge_analysis.py")
+                        else:
+                            self.assertEqual(len(calls), 1)
+
+    def test_build_fused_count_dge_spec_populates_inputs_and_out_bam(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            umi_bam = os.path.join(tmpdir, "umi.Aligned.out.bam")
+            gtf = os.path.join(tmpdir, "proj.final_annot.gtf")
+            cfg_dir = os.path.join(tmpdir, "config")
+            os.makedirs(cfg_dir, exist_ok=True)
+            with open(umi_bam, "wb") as h:
+                h.write(b"BAM")
+            with open(gtf, "w", encoding="utf-8") as h:
+                h.write('chr1\tT\texon\t1\t100\t.\t+\t.\tgene_id "G1"; transcript_id "T1"; gene_name "GeneOne";\n')
+            with open(os.path.join(cfg_dir, "expect_id_barcode.tsv"), "w", encoding="utf-8") as h:
+                h.write("wellID\tumi_barcodes\tinternal_barcodes\nA1\tAAAA\tCCCC\n")
+
+            cfg = {
+                "make_stats": False,
+                "make_sorted_bam": True,
+                "read_layout": "PE",
+                "counting_opts": {"introns": True, "Ham_Dist": 0},
+                "barcodes": {"umi_hamming_distance": 1},
+                "performance_opts": {},
+            }
+            with mock.patch(
+                "mfsflow.scripts.run_fused_count_dge.get_bam_chromosomes",
+                return_value={"chr1"},
+            ):
+                spec = build_fused_count_dge_spec(
+                    cfg, umi_bam, None, tmpdir, "proj", "samtools", 8
+                )
+            self.assertEqual(len(spec["inputs"]), 1)
+            self.assertEqual(spec["inputs"][0]["source_label"], "UMI")
+            self.assertTrue(spec["sort_out_bam"])
+            self.assertTrue(spec["out_bam"].endswith("proj.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam"))
+            self.assertEqual(spec["barcodes"], ["A1"])
+            self.assertEqual(spec["ham_dist"], 0)
+            self.assertEqual(spec["genes"], [["G1", "GeneOne"]])
+            self.assertIsNone(spec["bam_sort_threads"])
+            self.assertIsNone(spec["bam_sort_memory_mb"])
+
+            cfg["performance_opts"].update(bam_sort_threads=2, bam_sort_memory_mb="128")
+            cfg["make_stats"] = True
+            cfg["counting_opts"]["gene_body_max_reads"] = 25
+            with mock.patch(
+                "mfsflow.scripts.run_fused_count_dge.get_bam_chromosomes", return_value={"chr1"}
+            ), mock.patch(
+                "mfsflow.scripts.run_fused_count_dge.primary_mapped_for_coverage", return_value=100
+            ) as scan:
+                deferred = build_fused_count_dge_spec(
+                    cfg, umi_bam, None, tmpdir, "proj", "samtools", 8
+                )
+                scan.assert_not_called()
+                self.assertTrue(deferred["defer_coverage_sampling"])
+                self.assertEqual(deferred["bam_sort_threads"], 2)
+                self.assertEqual(deferred["bam_sort_memory_mb"], 128)
+
+                for legacy_binary in (False, True):
+                    cfg["make_sorted_bam"] = legacy_binary
+                    direct = build_fused_count_dge_spec(
+                        cfg, umi_bam, None, tmpdir, "proj", "samtools", 8,
+                        defer_coverage_supported=not legacy_binary,
+                    )
+                    self.assertFalse(direct["defer_coverage_sampling"])
+                    self.assertEqual(direct["inputs"][0]["coverage_sample_fraction"], 0.25)
+                self.assertEqual(scan.call_count, 2)
+                cfg["performance_opts"]["bam_sort_memory_mb"] = 0
+                with self.assertRaisesRegex(ValueError, "bam_sort_memory_mb"):
+                    build_fused_count_dge_spec(
+                        cfg, umi_bam, None, tmpdir, "proj", "samtools", 8
+                    )
 
 
 if __name__ == "__main__":

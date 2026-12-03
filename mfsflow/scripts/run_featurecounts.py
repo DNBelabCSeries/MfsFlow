@@ -21,7 +21,9 @@ import hashlib
 import multiprocessing
 import tempfile
 import time
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
+from typing import NamedTuple
 
 try:
     from mfsflow.path_layout import expression_dir, stats_dir, load_config
@@ -909,6 +911,116 @@ def _candidate_introns(chrom, strand_mode, is_reverse, intron_index):
     return [(chrom, strand) for strand in strands]
 
 
+def _effective_intron_is_reverse(read):
+    """Flip R2 strand orientation for paired-end reads to match fragment strand."""
+    is_rev = bool(getattr(read, "is_reverse", False))
+    if getattr(read, "is_paired", False) and getattr(read, "is_read2", False):
+        return not is_rev
+    return is_rev
+
+
+class _IntronMate(NamedTuple):
+    key: tuple
+    read2: bool
+    reverse: bool
+    blocks: list
+    status: str
+
+
+def _sam_tag(fields, tag):
+    prefix = tag + ":Z:"
+    return next((f[len(prefix):] for f in fields[11:] if f.startswith(prefix)), None)
+
+
+def _intron_mate(record):
+    """Extract evidence only for primary, mapped pairs eligible for hybrid rescue."""
+    if isinstance(record, str):
+        if record.startswith("@"):
+            return None
+        fields = record.rstrip().split("\t")
+        flag = int(fields[1])
+    else:
+        flag = record.flag
+    if not flag & 1 or flag & 0x90c or flag & 0xc0 not in (0x40, 0x80):
+        return None
+    if isinstance(record, str):
+        status = _sam_tag(fields, "XS")
+        if status not in ("Unassigned_NoFeatures", "Unassigned_Ambiguity") or _sam_tag(fields, "XT"):
+            return None
+        name, chrom = fields[0], fields[2]
+        group = _sam_tag(fields, "RG")
+        blocks = _sam_blocks(int(fields[3]), fields[5])
+    else:
+        status = record.get_tag("XS") if record.has_tag("XS") else None
+        if status not in ("Unassigned_NoFeatures", "Unassigned_Ambiguity") or record.has_tag("XT"):
+            return None
+        name, chrom = record.query_name, record.reference_name
+        group = record.get_tag("RG") if record.has_tag("RG") else None
+        blocks = record.get_blocks()
+    return _IntronMate((name, group, chrom), bool(flag & 0x80), bool(flag & 0x10), blocks, status)
+
+
+def _intron_pairs(records):
+    """Yield adjacent mates together, preserving input order including non-candidates."""
+    records = iter(records)
+    current = next(records, None)
+    mate = _intron_mate(current) if current is not None else None
+    while current is not None:
+        if mate is not None:
+            following = next(records, None)
+            other = _intron_mate(following) if following is not None else None
+            if other is None or other.key != mate.key or other.read2 == mate.read2:
+                yield current, mate, None, None
+                current, mate = following, other
+                continue
+            yield current, mate, following, other
+        else:
+            yield current, None, None, None
+        current = next(records, None)
+        mate = _intron_mate(current) if current is not None else None
+
+
+def _fragment_introns(records, reopen, strand_mode, index, starts):
+    if not index:
+        for record in records:
+            yield record, None
+        return
+
+    def assign(first, second):
+        r1 = second if first.read2 else first
+        # Project the union so bases sequenced by both ends contribute once.
+        blocks = _merge_half_open_intervals(first.blocks + second.blocks)
+        gene, category = _best_intron_assignment(
+            r1.key[2], blocks, strand_mode, r1.reverse, index, starts)
+        if not gene and "Unassigned_Ambiguity" in (first.status, second.status):
+            category = "Ambiguity"
+        return gene, category
+
+    displaced = None
+    for record, mate, following, other in _intron_pairs(records):
+        result = None
+        if other is not None:
+            result = assign(mate, other)
+        elif mate is not None:
+            # FC output normally places mates together. Only reopen when a
+            # separated mate is possible; store decisions for displaced pairs.
+            if displaced is None:
+                displaced, pending = {}, {}
+                for _, candidate, _, adjacent in _intron_pairs(reopen()):
+                    if candidate is None or adjacent is not None:
+                        continue
+                    key, read2 = candidate.key, candidate.read2
+                    partner = pending.pop((key, not read2), None)
+                    if partner is None:
+                        pending[key, read2] = candidate
+                    else:
+                        displaced[key] = assign(partner, candidate)
+            result = displaced.get(mate.key)
+        yield record, result
+        if following is not None:
+            yield following, result
+
+
 def _best_intron_assignment(chrom, blocks, strand_mode, is_reverse, intron_index, intron_starts):
     if not blocks:
         return None, "Intergenic"
@@ -1084,6 +1196,31 @@ def _add_transcript_interval_to_bins(tx_start, tx_end, length, increments, bin_b
         if overlap > 0:
             increments[bin_idx] += overlap / float(bin_end - bin_start)
 
+@contextmanager
+def _samtools_postprocess_pipe(cmd_in, out_bam, threads):
+    temporary = _temporary_output_path(out_bam, suffix=".tmp.bam")
+    cmd_out = [cmd_in[0], "view", "-b", "-@", str(threads), "-o", temporary, "-"]
+    options = {"text": True, "bufsize": 64 * 1024 * 1024}
+    try:
+        with subprocess.Popen(cmd_in, stdout=subprocess.PIPE, **options) as reader:
+            with subprocess.Popen(cmd_out, stdin=subprocess.PIPE, **options) as writer:
+                try:
+                    yield reader.stdout, writer.stdin
+                    writer.stdin.close()
+                except BrokenPipeError:
+                    # Reap both children before reporting the failing command.
+                    if writer.wait() == 0:
+                        raise
+        if writer.returncode:
+            raise subprocess.CalledProcessError(writer.returncode, cmd_out)
+        if reader.returncode:
+            raise subprocess.CalledProcessError(reader.returncode, cmd_in)
+        os.replace(temporary, out_bam)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def process_bam_and_calculate_stats(
     input_bam,
     out_bam,
@@ -1208,7 +1345,13 @@ def process_bam_and_calculate_stats(
             f_out = output_handle if output_handle is not None else f_out_ctx
             try:
                 count = 0
-                for read in f_in:
+                def reopen_bam():
+                    with pysam.AlignmentFile(input_bam, "rb") as fresh:
+                        yield from fresh
+
+                for read, fragment in _fragment_introns(
+                    f_in, reopen_bam, strand_mode, intron_index, intron_starts
+                ):
                     count += 1
                     if count % LOG_INTERVAL_READS == 0: print(f"Processed {count} reads...", end='\r')
 
@@ -1255,14 +1398,14 @@ def process_bam_and_calculate_stats(
                                  pass
 
                         if status in {"NoFeatures", "Ambiguity"}:
-                             intron_gene, intron_category = _best_intron_assignment(
+                             intron_gene, intron_category = fragment or (_best_intron_assignment(
                                  final_read.reference_name,
                                  final_read.get_blocks(),
                                  strand_mode,
-                                 final_read.is_reverse,
+                                 _effective_intron_is_reverse(final_read),
                                  intron_index,
                                  intron_starts,
-                             ) if intron_index and not final_read.is_unmapped else (None, "Intergenic")
+                             ) if intron_index and not final_read.is_unmapped else (None, "Intergenic"))
                              if intron_gene:
                                  final_read.set_tag('GX', intron_gene)
                                  final_read.set_tag('RE', 'N')
@@ -1317,24 +1460,22 @@ def process_bam_and_calculate_stats(
         print("pysam not found. Falling back to samtools pipe method...")
 
     # Fallback to samtools pipe
-    buf_size = 64 * 1024 * 1024
-
-    cmd_in = [samtools_exec, 'view', '-h', '-@', str(threads), input_bam]
-    proc_in = subprocess.Popen(cmd_in, stdout=subprocess.PIPE, text=True, bufsize=buf_size)
-
     if output_handle is not None:
         raise RuntimeError("Shared BAM output handle requires pysam support.")
-
-    cmd_out = [samtools_exec, 'view', '-b', '-@', str(threads), '-o', out_bam, '-']
-    # stderr must NOT be PIPEd: nobody drains it on the success path, and a full
-    # OS pipe buffer would block samtools forever inside proc_out.wait().
-    proc_out = subprocess.Popen(cmd_out, stdin=subprocess.PIPE, text=True, bufsize=buf_size)
-
-    try:
+    cmd_in = [samtools_exec, "view", "-h", "-@", str(threads), input_bam]
+    with _samtools_postprocess_pipe(cmd_in, out_bam, threads) as (sam_input, sam_output):
         count = 0
-        for line in proc_in.stdout:
+        def reopen_sam():
+            with subprocess.Popen(cmd_in, stdout=subprocess.PIPE, text=True) as fresh:
+                yield from fresh.stdout
+                if fresh.wait():
+                    raise RuntimeError("samtools view failed while locating separated mates")
+
+        for line, fragment in _fragment_introns(
+            sam_input, reopen_sam, strand_mode, intron_index, intron_starts
+        ):
             if line.startswith('@'):
-                proc_out.stdin.write(line)
+                sam_output.write(line)
                 continue
 
             count += 1
@@ -1364,14 +1505,14 @@ def process_bam_and_calculate_stats(
                         parts = line.rstrip().split('\t')
                         flag = int(parts[1])
                         blocks = _sam_blocks(int(parts[3]), parts[5])
-                        intron_gene, intron_category = _best_intron_assignment(
+                        intron_gene, intron_category = fragment or (_best_intron_assignment(
                             parts[2],
                             blocks,
                             strand_mode,
-                            (flag & 0x10) != 0,
+                            bool(flag & 0x10) ^ bool(flag & 1 and flag & 0x80),
                             intron_index,
                             intron_starts,
-                        ) if intron_index and not (flag & 0x4) else (None, "Intergenic")
+                        ) if intron_index and not (flag & 0x4) else (None, "Intergenic"))
                         if intron_gene:
                             final_line = line.rstrip() + f"\tGX:Z:{intron_gene}\tRE:Z:N"
                             category = "Intron"
@@ -1418,17 +1559,7 @@ def process_bam_and_calculate_stats(
                 if collect_coverage and update_coverage(final_line, gene_models, cov_arr):
                     cov_count += 1
 
-            proc_out.stdin.write(final_line + "\n")
-
-    except BrokenPipeError:
-        # stderr is inherited (not PIPEd), so only drain stdin and reap.
-        proc_out.communicate()
-        raise
-    finally:
-        if proc_in.stdout: proc_in.stdout.close()
-        if proc_out.stdin: proc_out.stdin.close()
-        proc_in.wait()
-        proc_out.wait()
+            sam_output.write(final_line + "\n")
 
     print(
         f"\nProcessing complete ({source_label}; {time.perf_counter() - started:.2f}s).",
@@ -1729,9 +1860,11 @@ def run_rust_fc_postprocessing(
     collect_coverage,
     coverage_fractions,
     coverage_sample_seed,
+    parallel=True,
 ):
-    """Run native Rust mfs-accel fc-postprocess for each FC-BAM concurrently."""
-    worker_count = max(1, len(fc_outputs))
+    """Run native Rust mfs-accel fc-postprocess for each FC-BAM."""
+    run_concurrently = bool(parallel and len(fc_outputs) > 1 and int(total_threads) >= 2)
+    worker_count = len(fc_outputs) if run_concurrently else 1
     threads_per_worker = max(1, int(total_threads) // worker_count)
     jobs = []
     started = time.perf_counter()
@@ -1773,18 +1906,22 @@ def run_rust_fc_postprocessing(
                 cmd.append("--collect-coverage")
 
             proc = subprocess.Popen(cmd)
-            jobs.append(
-                {
-                    "source": source_label,
-                    "input": fc_bam,
-                    "output": processed_bam,
-                    "result": result_json,
-                    "process": proc,
-                }
-            )
+            job = {
+                "source": source_label,
+                "input": fc_bam,
+                "output": processed_bam,
+                "result": result_json,
+                "process": proc,
+            }
+            jobs.append(job)
+            if not run_concurrently:
+                rc = proc.wait()
+                if rc:
+                    raise RuntimeError(f"Rust FC-BAM post-processing failed: {source_label} rc={rc}")
 
-        for job in jobs:
-            job["process"].wait()
+        if run_concurrently:
+            for job in jobs:
+                job["process"].wait()
 
         failures = [
             f"{job['source']} rc={job['process'].returncode}"
@@ -1843,7 +1980,12 @@ def main():
     parser.add_argument('yaml_file')
     parser.add_argument('--umi_bam', required=False, help="Aligned UMI BAM")
     parser.add_argument('--internal_bam', required=False, help="Aligned Internal BAM")
-    args = parser.parse_args()
+    parser.add_argument("--matrix-only", action="store_true", help="Count matrices without writing a tagged BAM")
+    with ExitStack() as cleanup:
+        run(parser.parse_args(), cleanup)
+
+
+def run(args, cleanup):
 
     yaml_file = args.yaml_file
     config = load_config(yaml_file)
@@ -1853,6 +1995,11 @@ def main():
     num_threads = int(config.get('num_threads', 4))
     samtools_exec = config.get('samtools_exec', 'samtools')
     featurecounts_exec = config.get('featureCounts_exec', 'featureCounts')
+
+    if args.matrix_only and any(
+        _config_bool(config.get(key)) for key in ("make_sorted_bam", "make_ub_bam")
+    ):
+        raise ValueError("--matrix-only requires both BAM output options to be disabled.")
 
     check_dependencies(samtools_exec, featurecounts_exec)
 
@@ -1898,13 +2045,13 @@ def main():
     )
     saf_paths = saf_paths_from_prefix(saf_prefix)
 
-    collect_coverage = bool(config.get('make_stats', True))
+    collect_coverage = _config_bool(config.get("make_stats"), default=True)
     performance_opts = config.get("performance_opts", {}) or {}
     use_rust_postprocess = _config_bool(
         performance_opts.get("use_rust_fc_postprocess"),
         default=True,
     )
-    mfs_accel_exec = _resolve_mfs_accel(config) if use_rust_postprocess else None
+    mfs_accel_exec = _resolve_mfs_accel(config) if use_rust_postprocess and not args.matrix_only else None
     gene_models = load_gene_models(gtf_file) if (collect_coverage and not mfs_accel_exec) else {}
 
     fc_outputs = []
@@ -2062,9 +2209,61 @@ def main():
         and _parallel_postprocess_supported()
     )
 
-    staged_final_bam = _temporary_output_path(final_bam, suffix=".tmp.bam")
+    pass1_store = None
+    if args.matrix_only:
+        if pysam is None:
+            raise RuntimeError("Matrix-only counting requires pysam.")
+        from mfsflow.scripts import dge_analysis as dge
+
+        _, barcode_set = dge.load_barcodes(out_dir, project)
+        gene_ids, _ = dge.load_genes_from_gtf(gtf_file)
+        pass1_store, store_path = dge.open_pass1_store(out_dir, project, performance_opts.get("tmp_root"))
+        cleanup.callback(dge.close_pass1_store, pass1_store, store_path)
+        counts = dge.Pass1Counts(barcode_set, set(gene_ids), count_introns, collect_coverage)
+
+        class MatrixSink:
+            pending = 0
+
+            def write(self, record):
+                counts.add(record)
+                self.pending += 1
+                if self.pending == 65536:
+                    self.flush()
+
+            def flush(self):
+                if self.pending:
+                    dge.store_pass1_result(pass1_store, *counts.result(), commit=False)
+                    counts.clear()
+                    self.pending = 0
+
+        sink = MatrixSink()
+    staged_final_bam = None if args.matrix_only else _temporary_output_path(final_bam, suffix=".tmp.bam")
     try:
-        if mfs_accel_exec:
+        if args.matrix_only:
+            print("Counting DGE directly from featureCounts assignments without a tagged BAM.", flush=True)
+            for source_label, fc_bam, strand_mode in fc_outputs:
+                fraction = coverage_fractions[source_label]
+                stats, coverage, reads = process_bam_and_calculate_stats(
+                    fc_bam, None, samtools_exec, num_threads, gene_map,
+                    source_label=source_label, gene_models=gene_models,
+                    collect_coverage=collect_coverage, output_handle=sink,
+                    intron_index=intron_index, intron_starts=intron_starts,
+                    strand_mode=strand_mode, coverage_sample_fraction=fraction,
+                    coverage_sample_seed=gene_body_sample_seed,
+                )
+                merge_stats(total_read_stats, stats)
+                if source_label == "UMI":
+                    merge_coverage(total_cov_umi, coverage)
+                    total_cov_umi_reads += reads
+                    total_cov_umi_fraction = fraction
+                else:
+                    merge_coverage(total_cov_int, coverage)
+                    total_cov_int_reads += reads
+                    total_cov_int_fraction = fraction
+            sink.flush()
+            pass1_store.commit()
+            dge.finalize_pass1_store(pass1_store)
+        elif mfs_accel_exec:
             intron_saf_arg = saf_paths["intron"] if (count_introns and not use_r_order) else None
             rust_results = run_rust_fc_postprocessing(
                 mfs_accel_exec,
@@ -2075,6 +2274,7 @@ def main():
                 collect_coverage,
                 coverage_fractions,
                 gene_body_sample_seed,
+                parallel=parallel_postprocess,
             )
             processed_bams = [result[2] for result in rust_results]
             try:
@@ -2212,9 +2412,10 @@ def main():
                     if os.path.exists(b):
                         os.remove(b)
 
-        os.replace(staged_final_bam, final_bam)
+        if staged_final_bam:
+            os.replace(staged_final_bam, final_bam)
     finally:
-        if os.path.exists(staged_final_bam):
+        if staged_final_bam and os.path.exists(staged_final_bam):
             os.remove(staged_final_bam)
 
     cleanup_featurecounts_intermediates([umi_bam, internal_bam])
@@ -2251,6 +2452,10 @@ def main():
         if os.path.exists(temporary_stats):
             os.remove(temporary_stats)
 
+    if pass1_store is not None:
+        dge.process_bam_and_matrix(
+            None, None, config, num_threads, samtools_exec, pass1_store=pass1_store,
+        )
     print("FeatureCounts pipeline finished successfully.")
 
 if __name__ == "__main__":

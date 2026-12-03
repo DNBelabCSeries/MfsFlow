@@ -7,7 +7,7 @@ import importlib.util
 from types import SimpleNamespace
 from unittest import mock
 
-from mfsflow.path_layout import expression_dir, stage_state_dir
+from mfsflow.path_layout import expression_dir, stage_state_dir, stats_dir
 from mfsflow.stage_state import (
     _quickcheck_bams,
     _validate_gzip,
@@ -63,6 +63,9 @@ class StageStateTests(unittest.TestCase):
             with gzip.open(os.path.join(bundle, "barcodes.tsv.gz"), "wt") as handle:
                 for index in range(barcode_rows):
                     handle.write(f"BC{index}\n")
+        os.makedirs(stats_dir(outdir), exist_ok=True)
+        with open(os.path.join(stats_dir(outdir), "sample.read_stats.json"), "w") as f:
+            json.dump({"read_stats": {}, "coverage_umi": [0]*100, "coverage_int": [0]*100}, f)
         return bundles[0]
 
     def test_filtering_quickcheck_allows_unmapped_header(self):
@@ -175,6 +178,28 @@ class StageStateTests(unittest.TestCase):
             manifest = record_stage_success(runtime, COUNTING)
             self.assertTrue(manifest.exists())
             validate_stage_manifest(runtime, COUNTING)
+
+    def test_counting_requires_valid_qc_for_success_and_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = self.make_runtime(directory)
+            self.write_mex_bundle(directory)
+            path = os.path.join(stats_dir(directory), "sample.read_stats.json")
+            manifest = record_stage_success(runtime, COUNTING)
+            self.assertIn(path, [a["path"] for a in json.loads(manifest.read_text())["artifacts"]])
+            runtime.which_stage = "Summarising"
+            os.unlink(path)
+            with self.assertRaisesRegex(RuntimeError, "rerun Counting"):
+                validate_resume_inputs(runtime)
+            invalidate_stage_success(runtime, COUNTING)
+            with open(path, "w") as handle:
+                json.dump({"read_stats": {}}, handle)
+            with self.assertRaisesRegex(RuntimeError, "coverage_umi"):
+                validate_resume_inputs(runtime)
+            with self.assertRaisesRegex(RuntimeError, "coverage_umi"):
+                record_stage_success(runtime, COUNTING)
+            runtime.config["make_stats"] = False
+            os.unlink(path)
+            record_stage_success(runtime, COUNTING)
 
     def test_counting_rejects_mex_dimension_mismatch(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -324,6 +349,7 @@ class StageStateTests(unittest.TestCase):
                 record_stage_success(runtime, MAPPING)
                 runtime.config["num_threads"] = 20
                 runtime.config["performance_opts"]["tmp_root"] = "/tmp/b"
+                runtime.config["performance_opts"].update(bam_sort_threads=4, bam_sort_memory_mb=256)
                 validate_stage_manifest(runtime, MAPPING)
 
     def test_manifest_validation_accepts_stats_disabled_noop(self):

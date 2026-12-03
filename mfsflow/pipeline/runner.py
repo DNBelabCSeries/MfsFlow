@@ -91,8 +91,8 @@ def run_pipeline_stages(yaml_file):
                 cleanup_mapping_inputs(mapping_umi_chunks, mapping_int_chunks)
 
             if which_stage in ["Filtering", "Mapping", "Counting"]:
-                run_counting_stage(runtime, run_stage_cmd)
-                manifest = record_stage_success(runtime, COUNTING)
+                execution = run_counting_stage(runtime, run_stage_cmd)
+                manifest = record_stage_success(runtime, COUNTING, execution=execution)
                 log_info(f"Counting artifact manifest: {manifest}")
 
             if which_stage in ["Filtering", "Mapping", "Counting", "Summarising"]:

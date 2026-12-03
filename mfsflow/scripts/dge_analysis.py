@@ -259,92 +259,80 @@ def process_barcode_worker(args):
 
     return bc, res_umi_counts_exon, res_umi_counts_intron, res_umi_counts_inex, res_correction, dist_counts
                     
+class Pass1Counts:
+    """Accumulate the same matrix inputs from indexed or streamed BAM records."""
+
+    def __init__(self, barcode_set, gene_set, count_introns, collect_global_umis):
+        self.barcode_set = barcode_set
+        self.gene_set = gene_set
+        self.count_introns = count_introns
+        self.collect_global_umis = collect_global_umis
+        self.clear()
+
+    def clear(self):
+        self.read_counts = {kind: defaultdict(Counter) for kind in ("exon", "intron")}
+        self.umi_counts = {
+            kind: defaultdict(lambda: defaultdict(Counter)) for kind in ("exon", "intron")
+        }
+        self.global_umis = defaultdict(Counter)
+
+    def add(self, read):
+        if not is_pair_representative(read) or read.is_unmapped:
+            return
+        try:
+            barcode = read.get_tag("CB")
+        except KeyError:
+            return
+        if barcode not in self.barcode_set:
+            return
+        try:
+            umi = read.get_tag("UR")
+        except KeyError:
+            umi = None
+        if self.collect_global_umis and umi is not None:
+            self.global_umis[barcode][umi] += 1
+        try:
+            gene = read.get_tag("GX")
+        except KeyError:
+            return
+        if self.gene_set and gene not in self.gene_set:
+            return
+        try:
+            region = read.get_tag("RE")
+        except KeyError:
+            region = "E"
+        if region == "E":
+            kind = "exon"
+        elif region == "N" and self.count_introns:
+            kind = "intron"
+        else:
+            return
+        self.read_counts[kind][barcode][gene] += 1
+        if umi is not None:
+            self.umi_counts[kind][barcode][gene][umi] += 1
+
+    def result(self):
+        return (
+            {kind: dict(counts) for kind, counts in self.read_counts.items()},
+            {kind: {bc: dict(genes) for bc, genes in counts.items()}
+             for kind, counts in self.umi_counts.items()},
+            dict(self.global_umis),
+        )
+
+
 def count_worker(args):
-    """
-    Worker for Pass 1: Count UMIs and Reads in a genomic region.
-    Optimized for memory efficiency using compact data structures.
-    """
+    """Count UMIs and reads in a group of indexed BAM regions."""
     bam_file, chroms, barcode_set, gene_set, count_introns, collect_global_umis = args
-    
-    local_read_counts_raw = {
-        'exon': defaultdict(lambda: defaultdict(int)),
-        'intron': defaultdict(lambda: defaultdict(int))
-    }
-    local_umi_data = {
-        'exon': defaultdict(lambda: defaultdict(Counter)),
-        'intron': defaultdict(lambda: defaultdict(Counter))
-    }
-    local_global_umi_counts = defaultdict(Counter) if collect_global_umis else None
-    
+    counts = Pass1Counts(barcode_set, gene_set, count_introns, collect_global_umis)
     try:
         with pysam.AlignmentFile(bam_file, "rb") as bam:
             for chrom in chroms:
-                iter_reads = bam.fetch(chrom)
-                for read in iter_reads:
-                    # BAM retains both PE mates, but PE read/UMI/saturation
-                    # statistics use the primary R1, matching zUMIs.
-                    if not is_pair_representative(read):
-                        continue
-                    if read.is_unmapped:
-                        continue
-                    # Single CB fetch: replaces has_tag + get_tag (2 calls -> 1)
-                    try:
-                        bc = read.get_tag("CB")
-                    except KeyError:
-                        continue
-                    if bc not in barcode_set:
-                        continue
-
-                    # Single UR fetch: replaces up to 4 has_tag/get_tag calls below
-                    try:
-                        umi = read.get_tag("UR")
-                    except KeyError:
-                        umi = None
-
-                    if collect_global_umis and umi is not None:
-                        local_global_umi_counts[bc][umi] += 1
-
-                    try:
-                        gene_id = read.get_tag("GX")
-                    except KeyError:
-                        continue
-
-                    if gene_set and gene_id not in gene_set:
-                        continue
-
-                    ftype = "exon"
-                    try:
-                        xf = read.get_tag("RE")
-                        if xf == "N":
-                            ftype = "intron"
-                        elif xf != "E":
-                            continue
-                    except KeyError:
-                        pass  # no RE tag: default exon
-
-                    if not count_introns and ftype == 'intron':
-                        continue
-
-                    local_read_counts_raw[ftype][bc][gene_id] += 1
-
-                    if umi is not None:
-                        local_umi_data[ftype][bc][gene_id][umi] += 1
-                        
+                for read in bam.fetch(chrom):
+                    counts.add(read)
     except Exception as exc:
         labels = ", ".join(chroms) or "<no references>"
         raise RuntimeError(f"DGE counting failed for references [{labels}]: {exc}") from exc
-
-    ret_read_counts = {
-        'exon': {k: dict(v) for k, v in local_read_counts_raw['exon'].items()},
-        'intron': {k: dict(v) for k, v in local_read_counts_raw['intron'].items()}
-    }
-    ret_umi_data = {
-        'exon': {k: dict(v) for k, v in local_umi_data['exon'].items()},
-        'intron': {k: dict(v) for k, v in local_umi_data['intron'].items()}
-    }
-    ret_global_umi = {k: dict(v) for k, v in local_global_umi_counts.items()} if collect_global_umis else {}
-
-    return ret_read_counts, ret_umi_data, ret_global_umi
+    return counts.result()
 
 
 def resolve_corrected_umi(read, correction_map, ham_dist):
@@ -762,8 +750,11 @@ def run_rust_dge(
     samtools_exec,
     tmp_root,
     threads,
+    performance_opts=None,
 ):
     """Execute native Rust mfs-accel dge for Pass 1, UMI clustering, MEX, and UB BAM."""
+    worker_count = resolve_worker_count(threads, threads, performance_opts)
+    print(f"Running Rust DGE ({mfs_accel_exec}, {worker_count} workers)...", flush=True)
     scratch_dir = os.fspath(tmp_root) if tmp_root else os.path.join(out_dir, "intermediate")
     os.makedirs(scratch_dir, exist_ok=True)
     fd, spec_path = tempfile.mkstemp(
@@ -785,7 +776,7 @@ def run_rust_dge(
         "out_ub_bam": out_ub_bam,
         "samtools_exec": samtools_exec,
         "tmp_root": os.fspath(tmp_root) if tmp_root else None,
-        "threads": max(1, int(threads)),
+        "threads": worker_count,
     }
     try:
         with open(spec_path, "w", encoding="utf-8") as handle:
@@ -796,7 +787,9 @@ def run_rust_dge(
             os.remove(spec_path)
 
 
-def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=None):
+def process_bam_and_matrix(
+    bam_file, out_bam, config, threads, samtools_exec=None, pass1_store=None,
+):
     analysis_started = time.perf_counter()
 
     def log_phase(label, started):
@@ -809,6 +802,8 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
     make_stats = _as_bool(config.get('make_stats', True), default=True)
     make_sorted_bam = _as_bool(config.get('make_sorted_bam', False))
     make_ub_bam = _as_bool(config.get('make_ub_bam', False))
+    if pass1_store is not None and (make_sorted_bam or make_ub_bam):
+        raise ValueError("A BAM output requires the indexed DGE path.")
     need_correction_map = bool(ham_dist > 0 and (make_sorted_bam or make_ub_bam))
     collect_global_umis = bool(make_stats)
     if samtools_exec is None:
@@ -836,21 +831,18 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
     pass1_store_conn = None
     pass1_store_path = None
     performance_opts = config.get("performance_opts", {}) or {}
-    indexing_started = time.perf_counter()
-    bam_file, temp_sorted_bam = _prepare_indexed_bam(
-        bam_file,
-        samtools_exec,
-        threads,
-        tmp_root=performance_opts.get("tmp_root"),
-    )
-    log_phase("prepare indexed BAM", indexing_started)
+    if pass1_store is None:
+        indexing_started = time.perf_counter()
+        bam_file, temp_sorted_bam = _prepare_indexed_bam(
+            bam_file, samtools_exec, threads, tmp_root=performance_opts.get("tmp_root"),
+        )
+        log_phase("prepare indexed BAM", indexing_started)
 
     try:
         use_rust_dge = _as_bool(performance_opts.get("use_rust_dge"), default=True)
-        mfs_accel_exec = _resolve_mfs_accel(config) if use_rust_dge else None
+        mfs_accel_exec = _resolve_mfs_accel(config) if pass1_store is None and use_rust_dge else None
         if mfs_accel_exec:
             rust_started = time.perf_counter()
-            print(f"Running Rust DGE ({mfs_accel_exec}, {threads} threads)...", flush=True)
             target_ub_bam = None
             if make_sorted_bam:
                 target_ub_bam = out_bam
@@ -879,6 +871,7 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
                 samtools_exec,
                 performance_opts.get("tmp_root"),
                 threads,
+                performance_opts=performance_opts,
             )
             log_phase("Rust DGE core", rust_started)
             if _as_bool(config.get("make_h5ad", True), default=True):
@@ -895,65 +888,68 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
             log_phase("DGE total", analysis_started)
             return
 
-        # Get Chromosomes
-        with pysam.AlignmentFile(bam_file, "rb") as b:
-            references = list(b.references)
-            mapped_counts = {stat.contig: stat.mapped for stat in b.get_index_statistics()}
+        if pass1_store is not None:
+            pass1_store_conn = pass1_store
+        else:
+            # Get Chromosomes
+            with pysam.AlignmentFile(bam_file, "rb") as b:
+                references = list(b.references)
+                mapped_counts = {stat.contig: stat.mapped for stat in b.get_index_statistics()}
 
-        worker_count = resolve_worker_count(
-            threads,
-            len(references) or 1,
-            performance_opts,
-        )
-        ref_chunks = balance_reference_chunks(references, mapped_counts, worker_count)
-        
-        print(f"Pass 1: Parallel Counting ({worker_count} workers, {len(ref_chunks)} chunks)...")
-        
-        # --- PASS 1: Parallel Counting ---
-        # Store each chromosome-chunk result on disk. The previous in-memory
-        # reduce kept every raw UMI observation alive until clustering began,
-        # making the parent-process peak grow with the complete experiment.
-        pass1_store_conn, pass1_store_path = open_pass1_store(
-            out_dir,
-            project,
-            performance_opts.get("tmp_root"),
-        )
-        print(f"Pass 1 temporary store: {pass1_store_path}")
-
-        pass1_args = [
-            (bam_file, chunk, barcode_set, gene_set, count_introns, collect_global_umis)
-            for chunk in ref_chunks
-        ]
-        expected_chunks = len(pass1_args)
-        completed_chunks = 0
-        res = partial_read = partial_umi = partial_global = None
-        pass1_started = time.perf_counter()
-        with multiprocessing.Pool(worker_count) as pool:
-            for res in pool.imap_unordered(count_worker, pass1_args):
-                completed_chunks += 1
-                partial_read, partial_umi, partial_global = res
-                store_pass1_result(
-                    pass1_store_conn,
-                    partial_read,
-                    partial_umi,
-                    partial_global if collect_global_umis else {},
-                    commit=False,
-                )
-                del partial_read, partial_umi, partial_global, res
-
-        # Do not keep the task argument list alive while the serialized store
-        # is queried for clustering.
-        del pass1_args
-        if completed_chunks != expected_chunks:
-            raise RuntimeError(
-                f"DGE counting returned {completed_chunks}/{expected_chunks} chromosome chunks."
+            worker_count = resolve_worker_count(
+                threads,
+                len(references) or 1,
+                performance_opts,
             )
-        # The pass-1 store is private to this process.  Committing once avoids
-        # one transaction boundary per chromosome chunk. Synchronous writes
-        # are disabled for this disposable store.
-        pass1_store_conn.commit()
-        finalize_pass1_store(pass1_store_conn)
-        log_phase(f"Pass 1 counting ({completed_chunks} chunks)", pass1_started)
+            ref_chunks = balance_reference_chunks(references, mapped_counts, worker_count)
+        
+            print(f"Pass 1: Parallel Counting ({worker_count} workers, {len(ref_chunks)} chunks)...")
+        
+            # --- PASS 1: Parallel Counting ---
+            # Store each chromosome-chunk result on disk. The previous in-memory
+            # reduce kept every raw UMI observation alive until clustering began,
+            # making the parent-process peak grow with the complete experiment.
+            pass1_store_conn, pass1_store_path = open_pass1_store(
+                out_dir,
+                project,
+                performance_opts.get("tmp_root"),
+            )
+            print(f"Pass 1 temporary store: {pass1_store_path}")
+
+            pass1_args = [
+                (bam_file, chunk, barcode_set, gene_set, count_introns, collect_global_umis)
+                for chunk in ref_chunks
+            ]
+            expected_chunks = len(pass1_args)
+            completed_chunks = 0
+            res = partial_read = partial_umi = partial_global = None
+            pass1_started = time.perf_counter()
+            with multiprocessing.Pool(worker_count) as pool:
+                for res in pool.imap_unordered(count_worker, pass1_args):
+                    completed_chunks += 1
+                    partial_read, partial_umi, partial_global = res
+                    store_pass1_result(
+                        pass1_store_conn,
+                        partial_read,
+                        partial_umi,
+                        partial_global if collect_global_umis else {},
+                        commit=False,
+                    )
+                    del partial_read, partial_umi, partial_global, res
+
+            # Do not keep the task argument list alive while the serialized store
+            # is queried for clustering.
+            del pass1_args
+            if completed_chunks != expected_chunks:
+                raise RuntimeError(
+                    f"DGE counting returned {completed_chunks}/{expected_chunks} chromosome chunks."
+                )
+            # The pass-1 store is private to this process.  Committing once avoids
+            # one transaction boundary per chromosome chunk. Synchronous writes
+            # are disabled for this disposable store.
+            pass1_store_conn.commit()
+            finalize_pass1_store(pass1_store_conn)
+            log_phase(f"Pass 1 counting ({completed_chunks} chunks)", pass1_started)
 
         print("Pass 1 Complete. Calculating Statistics...")
 
@@ -1106,7 +1102,8 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
         # Release the large in-memory count maps before optional H5AD export,
         # which reads the matrices back into sparse structures.
         del final_read_counts
-        close_pass1_store(pass1_store_conn, pass1_store_path)
+        if pass1_store is None:
+            close_pass1_store(pass1_store_conn, pass1_store_path)
         pass1_store_conn = None
         pass1_store_path = None
 
@@ -1162,7 +1159,7 @@ def process_bam_and_matrix(bam_file, out_bam, config, threads, samtools_exec=Non
         log_phase("DGE total", analysis_started)
         
     finally:
-        if pass1_store_conn is not None or pass1_store_path:
+        if pass1_store is None and (pass1_store_conn is not None or pass1_store_path):
             close_pass1_store(pass1_store_conn, pass1_store_path)
         if temp_sorted_bam and os.path.exists(temp_sorted_bam):
             print(f"Cleaning up temporary sorted BAM: {temp_sorted_bam}")

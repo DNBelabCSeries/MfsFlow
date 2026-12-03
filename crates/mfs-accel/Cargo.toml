@@ -2,11 +2,12 @@
 name = "mfs-accel"
 version = "0.1.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
 authors = ["MfsFlow Authors"]
 description = "High-performance Rust accelerator subcommands for MfsFlow"
 
 [dependencies]
-rust-htslib = "0.50"
+rust-htslib = { version = "0.50", default-features = false, features = ["bzip2", "lzma"] }
 rayon = "1.10"
 clap = { version = "4.5", features = ["derive"] }
 flate2 = { version = "1.0", default-features = false, features = ["zlib"] }
@@ -20,3 +21,4 @@ blake2 = "0.10"
 opt-level = 3
 lto = true
 codegen-units = 1
+strip = true

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -21,6 +22,7 @@ from mfsflow.report import (
     export_deliverables_to_outs,
 )
 from mfsflow.scripts.generate_stats import calculate_read_ratios
+from mfsflow.stage_state import invalidate_stage_success, record_stage_success
 
 
 class ReportMetadataTests(unittest.TestCase):
@@ -54,6 +56,57 @@ class ReportMetadataTests(unittest.TestCase):
         self.assertIn("Sorted UB-corrected BAM", rendered)
         self.assertIn("Standalone UB-corrected BAM", rendered)
         self.assertNotIn("_analysis_failed", rendered)
+
+    def test_report_exports_actual_counting_execution_and_clears_stale_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            outdir = root / "XPRESS_PROCESSING"
+            outdir.mkdir()
+            config = {
+                "project": "sample",
+                "out_dir": str(outdir),
+                "sample": {"sample_type": "manual"},
+                "performance_opts": {"bam_sort_threads": 8},
+            }
+            execution = {
+                "backend": "rust_count_dge",
+                "strategy": "hybrid",
+                "counting_threads": 4,
+                "bam_sort": {"threads": 4, "memory_mb_per_thread": None},
+                "writeback_profile": True,
+            }
+            runtime = SimpleNamespace(project="sample", out_dir=str(outdir), config=config)
+            with mock.patch("mfsflow.stage_state.stage_artifacts", return_value=[]), mock.patch(
+                "mfsflow.stage_state._validate_stage_outputs"
+            ):
+                record_stage_success(runtime, "Counting", execution=execution)
+
+            stats = outdir / "stats"
+            stats.mkdir()
+            (stats / "sample.read_stats.json").write_text(json.dumps({
+                "read_stats": {},
+                "coverage_umi": [0] * 100,
+                "coverage_int": [0] * 100,
+                "coverage_umi_sample_fraction": 0.25,
+            }))
+            report = generate_multi_report("sample", str(outdir), config)
+            html = report.read_text()
+            for label in ("Rust (mfs-accel count-dge)", "BAM sort thread cap configured",
+                          "BAM sort threads used", "samtools default", "25%", "Pass 2 profiling requested"):
+                self.assertIn(label, html)
+            outs = root / "outs"
+            recorded_execution = json.loads((outs / "run_manifest.json").read_text())["counting_execution"]
+            self.assertEqual(recorded_execution, {**execution, "coverage_umi_sample_fraction": 0.25})
+            snapshot = outs / "diagnostics/stages/Counting.manifest.json"
+            self.assertTrue(snapshot.is_file())
+            before = snapshot.read_bytes()
+
+            invalidate_stage_success(runtime, "Counting")
+            partial = generate_multi_report("sample", str(outdir), {**config, "_analysis_failed": True})
+            self.assertIn("Not recorded", partial.read_text())
+            self.assertIsNone(json.loads((outs / "partial_run_manifest.json").read_text())["counting_execution"])
+            self.assertFalse((outs / "diagnostics/partial/stages/Counting.manifest.json").exists())
+            self.assertEqual(snapshot.read_bytes(), before)
 
     def test_well_qc_status_marks_all_failed_for_js_fallback(self):
         # well_qc_status must carry __all_failed__ so the JS summary tables can

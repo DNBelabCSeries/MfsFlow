@@ -366,13 +366,17 @@ counting_opts:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `performance_opts.stream_bc_correction` | bool | false | Stream barcode correction during Mapping instead of parallel pre-correction during Filtering |
+| `performance_opts.direct_fixed_barcode_bam` | bool | true | For fixed samplesheet barcodes, use a compatible Rust accelerator to write corrected UMI and Internal BAMs directly. Discovery, Mapping-time correction, and dropping unassigned reads use the existing path. |
 | `performance_opts.drop_unassigned_bc` | bool | false | If enabled, drop reads without a matched well before STAR and retain their count in Unused BC statistics |
 | `performance_opts.parallel_counting_postprocess` | bool | true | Process independent Internal/UMI featureCounts BAMs concurrently on platforms with `fork`; disable to reduce temporary BAM disk usage |
+| `performance_opts.fused_counting_dge` | bool | true | Use Rust count-dge by default for hybrid counting when a compatible accelerator is available. Set false to run the original featureCounts and DGE stages. Two-pass and unsupported environments retain featureCounts. |
 | `performance_opts.tmp_root` | string | null | Temporary root directory (e.g., `/dev/shm`) |
 | `performance_opts.tool_cache` | string | null | Writable cache for bundled tools when the installed package is read-only |
 | `performance_opts.min_free_gb` | number | 5 | Minimum free disk space required before execution |
 | `performance_opts.disk_space_multiplier` | number | 4.0 | Estimated workspace requirement relative to FASTQ size |
-| `performance_opts.max_dge_workers` | int | null | Optional upper bound for DGE counting/UMI-clustering worker processes; useful when thread count exceeds available RAM |
+| `performance_opts.max_dge_workers` | int | null | Optional upper bound for Python counting and UMI clustering workers and the Rust DGE worker pool. This limits concurrency rather than total memory usage. |
+| `performance_opts.bam_sort_threads` | int | null | Caps the final BAM sort parallelism in fused Counting. By default the sort uses the effective Counting thread count. |
+| `performance_opts.bam_sort_memory_mb` | int | null | Approximate memory per sorting thread in MiB for the final BAM in fused Counting. By default samtools chooses its own memory setting. Lower values may increase sort spill files. |
 | `performance_opts.mapping_timeout_sec` | number | null | Optional timeout for each corrector-to-STAR mapping stream; null disables it |
 | `num_threads` | int | 30 | Number of threads to use |
 

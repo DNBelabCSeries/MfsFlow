@@ -1,18 +1,16 @@
-"""
-Counting stage: featureCounts gene quantification and DGE analysis.
-
-This module handles the third stage of the pipeline, which performs
-gene-level quantification using featureCounts and generates digital
-gene expression (DGE) matrices from aligned BAM files.
-"""
+"""Run fused Rust Counting or the featureCounts fallback."""
 
 import glob
 import os
 import shutil
+import subprocess
 
+from mfsflow.counting_runtime import fused_thread_settings
 from mfsflow.fs_utils import remove_path
 from mfsflow.logging_utils import log_info
 from mfsflow.path_layout import expression_dir, stats_dir
+from mfsflow.scripts.dge_analysis import _as_bool
+from mfsflow.tool_runtime import resolve_mfs_accel
 
 
 def _clear_previous_counting_outputs(runtime):
@@ -75,25 +73,77 @@ def run_counting_stage(runtime, run_stage_cmd):
     umi_aligned = os.path.join(analysis_dir, f"{project}.filtered.tagged.umi.Aligned.out.bam")
     int_aligned = os.path.join(analysis_dir, f"{project}.filtered.tagged.internal.Aligned.out.bam")
 
-    featurecounts_cmd = [
-        python_exec,
-        resolve_script("run_featurecounts.py"),
-        yaml_file,
-        "--umi_bam",
-        umi_aligned,
-        "--internal_bam",
-        int_aligned,
-    ]
-    run_stage_cmd(featurecounts_cmd, "FeatureCounts (Python)")
+    perf_opts = config.get("performance_opts", {}) or {}
+    fusion_enabled = _as_bool(perf_opts.get("fused_counting_dge"), default=True)
+    strategy = str((config.get("counting_opts") or {}).get("featurecounts_strategy", "hybrid")).strip().lower()
+    if fusion_enabled and strategy == "hybrid" and all(
+        _as_bool(perf_opts.get(option), default=True)
+        for option in ("use_rust_fc_postprocess", "use_rust_dge")
+    ):
+        accelerator = resolve_mfs_accel(config)
+        if accelerator:
+            try:
+                probe = subprocess.run(
+                    [accelerator, "count-dge", "--help"], capture_output=True, text=True,
+                )
+            except OSError as exc:
+                log_info(f"Unable to probe Rust Counting accelerator: {exc}")
+            else:
+                if probe.returncode == 0 and "reference_dictionary_validation" in probe.stdout:
+                    sorted_bam = _as_bool(config.get("make_sorted_bam"))
+                    settings = fused_thread_settings(perf_opts, config.get("num_threads", 4), sorted_bam)
+                    run_stage_cmd(
+                        [
+                            python_exec, resolve_script("run_fused_count_dge.py"), yaml_file,
+                            "--umi_bam", umi_aligned, "--internal_bam", int_aligned,
+                            "--accelerator", accelerator,
+                        ],
+                        "Fused Counting + DGE (Rust)",
+                    )
+                    execution = {
+                        "backend": "rust_count_dge",
+                        "strategy": strategy,
+                        "accelerator": accelerator,
+                        "counting_threads": settings["threads"],
+                        "writeback_profile": (sorted_bam or _as_bool(config.get("make_ub_bam")))
+                        and getattr(runtime, "exec_env", {}).get("MFSFLOW_PROFILE_BAM_WRITEBACK") == "1",
+                    }
+                    if sorted_bam:
+                        execution["bam_sort"] = {
+                            "threads": min(
+                                settings["threads"], settings["bam_sort_threads"] or settings["threads"]
+                            ),
+                            "memory_mb_per_thread": settings["bam_sort_memory_mb"],
+                        }
+                    return execution
+        log_info("Compatible Rust count-dge unavailable. Using the featureCounts path.")
 
-    log_info("Starting DGE Analysis (Python)")
-    dge_cmd = [python_exec, resolve_script("dge_analysis.py"), yaml_file, samtools]
-    run_stage_cmd(dge_cmd, "dge_analysis.py")
+    matrix_only = (
+        fusion_enabled
+        and not _as_bool(config.get("make_sorted_bam"))
+        and not _as_bool(config.get("make_ub_bam"))
+    )
+    featurecounts_cmd = [
+        python_exec, resolve_script("run_featurecounts.py"), yaml_file,
+        "--umi_bam", umi_aligned, "--internal_bam", int_aligned,
+    ]
+    if matrix_only:
+        featurecounts_cmd.append("--matrix-only")
+        run_stage_cmd(featurecounts_cmd, "FeatureCounts + DGE (matrix only)")
+    else:
+        run_stage_cmd(featurecounts_cmd, "FeatureCounts (Python)")
+        log_info("Starting DGE Analysis (Python)")
+        dge_cmd = [python_exec, resolve_script("dge_analysis.py"), yaml_file, samtools]
+        run_stage_cmd(dge_cmd, "dge_analysis.py")
 
     gene_tagged_bam = os.path.join(analysis_dir, f"{project}.filtered.Aligned.GeneTagged.bam")
     stats_enabled = str(config.get("make_stats", "yes")).lower() in ["yes", "true"]
     if not stats_enabled:
         remove_path(gene_tagged_bam)
+    return {
+        "backend": "featurecounts_matrix_only" if matrix_only else "featurecounts_dge",
+        "strategy": strategy,
+    }
 
 
 def cleanup_counting_inputs(runtime):

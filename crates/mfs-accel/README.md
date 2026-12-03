@@ -26,3 +26,38 @@ High-performance Rust accelerator CLI for MfsFlow hot-path stages.
 cargo test --locked --manifest-path crates/mfs-accel/Cargo.toml
 cargo build --release --locked --manifest-path crates/mfs-accel/Cargo.toml
 ```
+
+## Experimental featureCounts compatibility
+
+`count-dge` includes Rust code derived from Subread's featureCounts
+`readSummary.c`. The port targets the options used by MfsFlow and is tested
+against its bundled featureCounts v2.1.1. Subread authorship and the upstream
+revision are recorded in `src/feature_counts.rs`. The derived accelerator
+build is distributed under GPL-3.0-or-later. See [COPYING](COPYING).
+
+When generating a final UB BAM, the current Python runner uses the first BAM
+pass to count eligible mapped reads and calculates sampled gene-body coverage
+during the second pass. Older accelerator binaries and runs without a final
+BAM use the precomputed sampling fraction.
+
+For a paired-end comparison, prepare both outputs from the same STAR BAMs,
+reference, whitelist, and options. For a sample, include both mates of each
+selected read name. Compare decoded primary tags, all alignment identities,
+and matrix entries with:
+
+```sh
+python crates/mfs-accel/tests/compare_count_dge.py baseline.bam fused.bam \
+  --baseline-expression baseline/expression --candidate-expression fused/expression
+```
+
+For a single branch, compare the primary exon calls with `--tags XS XT XN`
+against the original featureCounts BAM before intron assignment.
+For runs with coverage sampling, compare the sampling fractions and coverage
+arrays in `stats/<project>.read_stats.json` separately. The two paths can use
+different sampling denominators. To include secondary and supplementary
+records in the tag comparison, use `--all-assignment-tags`.
+
+Set `MFSFLOW_PROFILE_BAM_WRITEBACK=1` when running fused Counting to log Pass 2
+read and pairing time, tag preparation and coverage time, and BAM write time
+for each source. With sorting enabled, BAM write time includes waiting for
+the sort pipe. The separate sort-drain time covers the wait after input closes.

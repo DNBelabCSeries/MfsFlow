@@ -150,9 +150,9 @@
           <div>
             <div class="block-title text-slate-800">FASTQ 分块与质控</div>
             <ul class="bullet-list">
-              <li>SeqKit 并行快速分块</li>
-              <li><span class="code-tag">fqfilter.py</span> 多进程并行</li>
-              <li>提取 CB / UMI / cDNA，Q30 过滤</li>
+              <li>Rust 流式读取，按需用 SeqKit 分块</li>
+              <li>Rust 批量过滤，必要时回退到 <span class="code-tag">fqfilter.py</span></li>
+              <li>提取条码、UMI 与 cDNA，质量过滤和 Q30 统计</li>
             </ul>
           </div>
           <div class="pt-2 border-t border-slate-100">
@@ -213,7 +213,7 @@
               <ul class="bullet-list">
                 <li>BAM 流式管道传输入 STAR</li>
                 <li>STAR 剪接敏感双端对齐</li>
-                <li>附带 CB (细胞) 与 UB (UMI) 标签</li>
+                <li>附带 CB（孔 ID）与 UR（原始 UMI）标签</li>
               </ul>
               <div class="output-tag bg-blue-100/70 text-blue-800 text-[10.5px]">
                 产物: <span class="font-mono text-[9.5px]">umi.Aligned.out.bam</span><br>
@@ -233,13 +233,13 @@
           <div class="w-[205px] flow-card border border-blue-200 bg-blue-50/20">
             <div class="card-header bg-blue-50 text-blue-700 border-b border-blue-100 text-[13.5px]">
               <span>4A. UMI 特征注释</span>
-              <span class="text-[9px] text-blue-400 font-mono">featureCounts</span>
+              <span class="text-[9px] text-blue-400 font-mono">count-dge Pass 1</span>
             </div>
             <div class="card-body">
               <ul class="bullet-list">
-                <li>featureCounts 基于 GTF SAF</li>
+                <li>基于 GTF 生成的 SAF 判定片段归属</li>
                 <li>区分 Exon (外显子) / Intron</li>
-                <li>赋予 XT / GX / RE 等基因特征</li>
+                <li>记录外显子归属与内含子回补结果</li>
                 <li class="text-blue-600 font-semibold">• 优先保留 Exon 归属</li>
               </ul>
               <div class="text-[10px] text-slate-400 mt-1 leading-snug border-t border-slate-100 pt-1.5">
@@ -282,13 +282,13 @@
           <div class="w-[205px] flow-card border border-emerald-200 bg-emerald-50/20">
             <div class="card-header bg-emerald-50 text-emerald-700 border-b border-emerald-100 text-[13.5px]">
               <span>4B. Internal 特征注释</span>
-              <span class="text-[9px] text-emerald-400 font-mono">featureCounts</span>
+              <span class="text-[9px] text-emerald-400 font-mono">count-dge Pass 1</span>
             </div>
             <div class="card-body">
               <ul class="bullet-list">
-                <li>featureCounts 基于 GTF SAF</li>
+                <li>基于 GTF 生成的 SAF 判定片段归属</li>
                 <li>划分 Exon 与 Intron 结构覆盖</li>
-                <li>赋予 XT / GX / RE 等特征标签</li>
+                <li>汇总 Internal 片段的 read 计数</li>
                 <li class="text-emerald-600 font-semibold">• 评估全长转录本覆盖</li>
               </ul>
               <div class="text-[10px] text-slate-400 mt-1 leading-snug border-t border-slate-100 pt-1.5">
@@ -321,20 +321,20 @@
         </div>
         <div class="card-body">
           <div>
-            <div class="block-title text-purple-900">GeneTagged 融合与排序</div>
+            <div class="block-title text-purple-900">合并 UMI / Internal 计数结果</div>
             <ul class="bullet-list">
-              <li>合并 UMI/Internal 注释读段</li>
+              <li>按孔与基因汇总，生成表达矩阵</li>
             </ul>
           </div>
           <div class="pt-2 border-t border-slate-100">
-            <div class="block-title text-purple-900">两阶段高并发 DGE 定量</div>
+            <div class="block-title text-purple-900">UMI 纠错与最终 BAM</div>
             <ul class="bullet-list">
-              <li><strong>Pass 1</strong>: 染色体分块并行抽取</li>
-              <li><strong>Pass 2</strong>: 有界工作池 UMI 汉明聚类纠错与绝对去重</li>
+              <li><strong>Pass 1</strong>: 两路 STAR BAM 扫描，按孔与基因聚类 UMI</li>
+              <li><strong>Pass 2</strong>: 按需重读 STAR BAM，写回标签并排序</li>
             </ul>
           </div>
           <div class="output-tag bg-purple-100 text-purple-800">
-            输出: <span class="font-mono text-[10px]">MEX (exon/intron/inex)</span><br>
+            默认融合路径输出: <span class="font-mono text-[10px]">MEX (exon/intron/inex)</span><br>
             <span class="font-mono text-[10px]">.h5ad</span> + <span class="font-mono text-[10px]">UBcorrected.sorted.bam</span>
           </div>
         </div>

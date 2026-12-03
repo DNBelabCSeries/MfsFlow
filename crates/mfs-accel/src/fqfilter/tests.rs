@@ -1,0 +1,217 @@
+use std::path::Path;
+
+use rust_htslib::bam::record::Aux;
+use rust_htslib::bam::Record;
+
+use super::*;
+use rust_htslib::bam::{Read as BamRead, Reader};
+use std::fs;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mfs_accel_fqfilter_{}_{}",
+        name,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn test_fqfilter_pe_with_ss3_pattern_and_fixed_bc() {
+    let dir = temp_dir("pe");
+    let r1 = dir.join("r1.fq");
+    let r2 = dir.join("r2.fq");
+    let out_bam = dir.join("out.bam");
+    let out_bc = dir.join("bc.txt");
+    let out_q30 = dir.join("q30.txt");
+    let spec_path = dir.join("spec.json");
+
+    // R1: 11bp pattern + 4bp UMI + 5bp cDNA = 20bp
+    // R2: 5bp cDNA + 4bp BC = 9bp
+    fs::write(
+        &r1,
+        "@read1/1\nATTGCGCAATGACGTCCCCC\n+\nIIIIIIIIIIIIIIIIIIII\n\
+         @read2/1\nTTTTTTTTTTTGGGGAAAAA\n+\nIIIIIIIIIIIIIIIIIIII\n",
+    )
+    .unwrap();
+    fs::write(
+        &r2,
+        "@read1/2\nTTTTTAAAA\n+\nIIIIIIIII\n\
+         @read2/2\nGGGGGCCCC\n+\nIIIIIIIII\n",
+    )
+    .unwrap();
+
+    let spec = serde_json::json!({
+        "groups": [{"files": [r1, r2], "fixed_bc": null}],
+        "base_definitions": [
+            {"UMI": [[11, 15]], "cDNA": [[15, 20]]},
+            {"cDNA": [[0, 5]], "BC": [[5, 9]]}
+        ],
+        "patterns": [{"seq": "ATTGCGCAATG", "max_mm": 1}, null],
+        "bc_filter": [4, 5],
+        "umi_filter": [3, 5],
+        "out_bam": out_bam,
+        "out_bc_stats": out_bc,
+        "out_q30_stats": out_q30
+    });
+    fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+
+    run(FqfilterArgs {
+        spec: spec_path,
+        split_fixed_barcodes: false,
+    })
+    .unwrap();
+
+    let mut reader = Reader::from_path(&out_bam).unwrap();
+    let recs: Vec<Record> = reader.records().map(|r| r.unwrap()).collect();
+    assert_eq!(recs.len(), 4);
+    // read1 matched pattern -> UMI=ACGT, cDNA1=CCCCC
+    assert_eq!(recs[0].seq().as_bytes(), b"CCCCC");
+    assert!(matches!(recs[0].aux(b"UR"), Ok(Aux::String("ACGT"))));
+    assert!(matches!(recs[0].aux(b"CR"), Ok(Aux::String("AAAA"))));
+    // read2 did not match ss3 pattern -> full R1 as cDNA, UMI empty
+    assert_eq!(recs[2].seq().as_bytes(), b"TTTTTTTTTTTGGGGAAAAA");
+    assert!(matches!(recs[2].aux(b"UR"), Ok(Aux::String(""))));
+
+    let bc_text = fs::read_to_string(&out_bc).unwrap();
+    assert!(bc_text.contains("AAAA\t1"));
+    assert!(bc_text.contains("CCCC\t1"));
+
+    let q30_text = fs::read_to_string(&out_q30).unwrap();
+    assert!(q30_text.contains("BC\t8\t8"));
+    assert!(q30_text.contains("UMI\t4\t4"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_fqfilter_rejects_mismatched_mate_ids() {
+    let dir = temp_dir("mismatch");
+    let r1 = dir.join("r1.fq");
+    let r2 = dir.join("r2.fq");
+    let spec_path = dir.join("spec.json");
+
+    fs::write(&r1, "@read1/1\nACGT\n+\nIIII\n").unwrap();
+    fs::write(&r2, "@other/2\nACGT\n+\nIIII\n").unwrap();
+
+    let spec = serde_json::json!({
+        "groups": [{"files": [r1, r2], "fixed_bc": "AAAA"}],
+        "base_definitions": [{"cDNA": [[0, 4]]}, {"cDNA": [[0, 4]]}],
+        "patterns": [null, null],
+        "bc_filter": [1, 5],
+        "umi_filter": [1, 5],
+        "out_bam": dir.join("out.bam"),
+        "out_bc_stats": dir.join("bc.txt"),
+        "out_q30_stats": dir.join("q30.txt")
+    });
+    fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+
+    let err = run(FqfilterArgs {
+        spec: spec_path,
+        split_fixed_barcodes: false,
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("FASTQ mate ID mismatch"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_fqfilter_stream_parallel_shards_matches_serial() {
+    let dir = temp_dir("stream_shards");
+    let r1 = dir.join("r1.fq");
+    let r2 = dir.join("r2.fq");
+    let serial_bam = dir.join("serial.bam");
+    let serial_bc = dir.join("serial_bc.txt");
+    let serial_q30 = dir.join("serial_q30.txt");
+    let serial_spec = dir.join("serial_spec.json");
+
+    let shards: Vec<_> = (0..4).map(|i| dir.join(format!("shard{i}.bam"))).collect();
+    let stream_bc = dir.join("stream_bc.txt");
+    let stream_q30 = dir.join("stream_q30.txt");
+    let stream_spec = dir.join("stream_spec.json");
+
+    let mut r1_buf = String::new();
+    let mut r2_buf = String::new();
+    let pair_count = 20_000;
+    for idx in 0..pair_count {
+        let bc = if idx % 2 == 0 { "AAAA" } else { "CCCC" };
+        r1_buf.push_str(&format!(
+            "@r{idx}/1\nATTGCGCAATGACGTCCCCC\n+\nIIIIIIIIIIIIIIIIIIII\n"
+        ));
+        r2_buf.push_str(&format!("@r{idx}/2\nTTTTT{bc}\n+\nIIIIIIIII\n"));
+    }
+    fs::write(&r1, r1_buf).unwrap();
+    fs::write(&r2, r2_buf).unwrap();
+
+    let s_spec = serde_json::json!({
+        "groups": [{"files": [r1, r2], "fixed_bc": null}],
+        "base_definitions": [
+            {"UMI": [[11, 15]], "cDNA": [[15, 20]]},
+            {"cDNA": [[0, 5]], "BC": [[5, 9]]}
+        ],
+        "patterns": [{"seq": "ATTGCGCAATG", "max_mm": 1}, null],
+        "bc_filter": [4, 5],
+        "umi_filter": [3, 5],
+        "out_bam": serial_bam,
+        "out_bc_stats": serial_bc,
+        "out_q30_stats": serial_q30
+    });
+    fs::write(&serial_spec, serde_json::to_string(&s_spec).unwrap()).unwrap();
+    run(FqfilterArgs {
+        spec: serial_spec,
+        split_fixed_barcodes: false,
+    })
+    .unwrap();
+
+    let st_spec = serde_json::json!({
+        "groups": [{"files": [r1, r2], "fixed_bc": null}],
+        "base_definitions": [
+            {"UMI": [[11, 15]], "cDNA": [[15, 20]]},
+            {"cDNA": [[0, 5]], "BC": [[5, 9]]}
+        ],
+        "patterns": [{"seq": "ATTGCGCAATG", "max_mm": 1}, null],
+        "bc_filter": [4, 5],
+        "umi_filter": [3, 5],
+        "out_bams": shards,
+        "out_bc_stats": stream_bc,
+        "out_q30_stats": stream_q30
+    });
+    let mut st_spec = st_spec;
+    for threads in [1, 3, 8] {
+        st_spec["threads"] = serde_json::json!(threads);
+        fs::write(&stream_spec, serde_json::to_string(&st_spec).unwrap()).unwrap();
+        run_stream(FqfilterStreamArgs {
+            spec: stream_spec.clone(),
+            split_fixed_barcodes: false,
+        })
+        .unwrap();
+
+        let mut total_stream_recs = 0;
+        for shard in &shards {
+            let mut rdr = Reader::from_path(shard).unwrap();
+            let shard_count = rdr
+                .records()
+                .map(|record| record.map(|_| 1))
+                .sum::<Result<usize, _>>()
+                .unwrap();
+            assert!(shard_count > 0);
+            total_stream_recs += shard_count;
+        }
+        assert_eq!(total_stream_recs, 2 * pair_count);
+        assert_eq!(
+            fs::read(&stream_q30).unwrap(),
+            fs::read(&serial_q30).unwrap()
+        );
+        let stream_bc_text = fs::read_to_string(&stream_bc).unwrap();
+        for barcode in ["AAAA", "CCCC"] {
+            assert!(stream_bc_text.contains(&format!("{barcode}\t{}\n", pair_count / 2)));
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+mod barcode_parity;

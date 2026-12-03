@@ -1,0 +1,184 @@
+"""Run both Counting paths against the same STAR-like BAMs in Linux CI."""
+
+import gzip
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+import mfsflow
+from mfsflow.stages.counting import run_counting_stage
+
+
+SCRIPT_DIR = Path(mfsflow.__file__).resolve().parent / "scripts"
+ACCEL = os.environ.get("MFSFLOW_PARITY_ACCEL")
+FEATURECOUNTS = os.environ.get("MFSFLOW_PARITY_FEATURECOUNTS")
+SAMTOOLS = os.environ.get("MFSFLOW_PARITY_SAMTOOLS")
+FINAL_BAM = "sample.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam"
+
+
+@unittest.skipUnless(ACCEL and FEATURECOUNTS and SAMTOOLS, "requires the three CI parity executables")
+class CountDgeParityTests(unittest.TestCase):
+    def inputs(self, directory, swapped=False, supplementary=False):
+        import pysam
+
+        (directory / "config").mkdir(parents=True)
+        (directory / "config/expect_id_barcode.tsv").write_text("wellID\tUMI\tInternal\nA1\tAAAA\tCCCC\n")
+        with (directory / "sample.final_annot.gtf").open("w") as gtf:
+            for start, stop, gene in [(1, 100, "G1"), (250, 360, "G1"), (500, 610, "G2")]:
+                gtf.write(f'chr1\tfixture\texon\t{start}\t{stop}\t.\t+\t.\tgene_id "{gene}"; transcript_id "{gene}";\n')
+
+        branches = {
+            "umi": [
+                ("exon1", 10, 30, "ACGT"),
+                ("exon2", 10, 30, "ACGA"),
+                ("r2_intron", 380, 120, "TTTT"),
+                ("both_intron", 120, 140, "TTTA"),
+                ("outside", 800, 850, "GGGG"),
+            ],
+            "internal": [
+                ("internal_exon", 520, 550, None),
+                ("internal_shared_gene", 20, 50, None),
+            ],
+        }
+        for branch, pairs in branches.items():
+            chroms = ["chr2", "chr1"] if swapped and branch == "umi" else ["chr1", "chr2"]
+            header = {"HD": {"SO": "unsorted", "VN": "1.6"}, "SQ": [{"SN": c, "LN": 2000} for c in chroms]}
+            bam_path = directory / f"sample.filtered.tagged.{branch}.Aligned.out.bam"
+            with pysam.AlignmentFile(bam_path, "wb", header=header) as bam:
+                for name, first, second, umi in pairs:
+                    alignments = [(99, first, second), (147, second, first)]
+                    if supplementary and name == "exon1":
+                        alignments.append((99 | 2048, first + 1, second))
+                    for flag, pos, mate in alignments:
+                        record = pysam.AlignedSegment()
+                        record.query_name, record.flag = name, flag
+                        record.reference_id = record.next_reference_id = chroms.index("chr1")
+                        record.reference_start, record.next_reference_start = pos, mate
+                        record.query_sequence = "A" * 20
+                        record.cigarstring = "20M"
+                        record.mapping_quality = 60
+                        record.set_tag("CB", "A1")
+                        record.set_tag("NH", 1)
+                        if umi:
+                            record.set_tag("UR", umi)
+                        bam.write(record)
+
+    def count(self, directory, fusion, distance, swapped=False, supplementary=False, coverage_target=0):
+        self.inputs(directory, swapped, supplementary)
+        profile_writeback = fusion and (distance == 1 or coverage_target > 0)
+        config = {
+            "project": "sample", "out_dir": str(directory), "read_layout": "PE",
+            "make_sorted_bam": True, "make_stats": True, "make_h5ad": True,
+            "mfs_accel_exec": ACCEL, "samtools_exec": SAMTOOLS, "featureCounts_exec": FEATURECOUNTS,
+            "num_threads": 2,
+            "performance_opts": {} if fusion else {"fused_counting_dge": False},
+            "counting_opts": {"Ham_Dist": distance, "gene_body_max_reads": coverage_target},
+        }
+        if fusion and distance == 1:
+            config["performance_opts"].update(bam_sort_threads=1, bam_sort_memory_mb=2)
+        yaml_file = directory / "config/run.yaml"
+        yaml_file.write_text(json.dumps(config))
+        runtime = SimpleNamespace(
+            project="sample", analysis_dir=str(directory), yaml_file=str(yaml_file),
+            python_exec=sys.executable, tools=SimpleNamespace(samtools=SAMTOOLS),
+            resolve_script=lambda name: str(SCRIPT_DIR / name), config=config,
+        )
+        commands = []
+
+        def execute(command, _label):
+            commands.append(Path(command[1]).name)
+            env = os.environ.copy()
+            if profile_writeback:
+                env["MFSFLOW_PROFILE_BAM_WRITEBACK"] = "1"
+            result = subprocess.run(command, capture_output=True, text=True, env=env)
+            if result.returncode:
+                raise RuntimeError(result.stdout + result.stderr)
+            if fusion and distance == 1:
+                self.assertIn("BAM sort: -@ 1, memory per sorting thread: 2 MiB", result.stderr)
+            if profile_writeback:
+                self.assertIn("Pass 2 profile (UMI)", result.stderr)
+
+        run_counting_stage(runtime, execute)
+        return commands
+
+    def outputs(self, directory):
+        files = {}
+        for path in (directory / "expression").rglob("*.gz"):
+            with gzip.open(path, "rt") as handle:
+                files[path.relative_to(directory)] = [line for line in handle if not line.startswith("%")]
+        for path in (directory / "stats").glob("*.json"):
+            files[path.relative_to(directory)] = json.loads(path.read_text())
+        return files
+
+    def test_default_matches_featurecounts_outputs(self):
+        import anndata
+        import pysam
+
+        for distance in (0, 1):
+            with self.subTest(distance=distance), TemporaryDirectory() as tmpdir:
+                legacy = Path(tmpdir) / "legacy"
+                fused = Path(tmpdir) / "fused"
+                self.assertEqual(self.count(legacy, False, distance), ["run_featurecounts.py", "dge_analysis.py"])
+                self.assertEqual(self.count(fused, True, distance), ["run_fused_count_dge.py"])
+                self.assertEqual(self.outputs(legacy), self.outputs(fused))
+                self.assertFalse(list(fused.glob("*.temp_sorted.bam")))
+
+                def records(directory):
+                    with pysam.AlignmentFile(directory / FINAL_BAM) as bam:
+                        self.assertTrue(bam.has_index())
+                        return sorted(
+                            (r.query_name, r.flag, r.reference_name, r.reference_start, r.cigarstring,
+                             tuple(r.get_tag(tag) if r.has_tag(tag) else "" for tag in ("GX", "RE", "UB")))
+                            for r in bam.fetch(until_eof=True)
+                        )
+
+                self.assertEqual(records(legacy), records(fused))
+                left, right = [anndata.read_h5ad(directory / "expression/sample.h5ad") for directory in (legacy, fused)]
+                self.assertTrue(left.obs_names.equals(right.obs_names) and left.var_names.equals(right.var_names))
+                self.assertEqual((left.X != right.X).nnz, 0)
+                self.assertEqual(left.layers.keys(), right.layers.keys())
+                for name in left.layers:
+                    self.assertEqual((left.layers[name] != right.layers[name]).nnz, 0)
+
+    def test_rejects_differently_ordered_reference_dictionaries(self):
+        with TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            with self.assertRaisesRegex(RuntimeError, "BAM reference dictionary mismatch"):
+                self.count(directory, True, 1, swapped=True)
+            self.assertFalse((directory / FINAL_BAM).exists())
+            self.assertFalse(list((directory / "expression").glob("*.umi")))
+
+    def test_supplementary_records_and_coverage_sampling(self):
+        import pysam
+
+        def supplementary_tags(directory):
+            with pysam.AlignmentFile(directory / FINAL_BAM) as bam:
+                records = [record for record in bam.fetch(until_eof=True) if record.is_supplementary]
+                self.assertEqual([record.query_name for record in records], ["exon1"])
+                return dict(records[0].get_tags())
+
+        with TemporaryDirectory() as tmpdir:
+            legacy = Path(tmpdir) / "legacy"
+            fused = Path(tmpdir) / "fused"
+            self.count(legacy, False, 0, supplementary=True, coverage_target=2)
+            self.count(fused, True, 0, supplementary=True, coverage_target=2)
+
+            legacy_outputs, fused_outputs = self.outputs(legacy), self.outputs(fused)
+            stats_path = Path("stats/sample.read_stats.json")
+            legacy_stats = legacy_outputs.pop(stats_path)
+            fused_stats = fused_outputs.pop(stats_path)
+            self.assertEqual(legacy_outputs, fused_outputs)
+            self.assertEqual(legacy_stats["read_stats"], fused_stats["read_stats"])
+            self.assertAlmostEqual(legacy_stats["coverage_umi_sample_fraction"], 2 / 6)
+            self.assertAlmostEqual(fused_stats["coverage_umi_sample_fraction"], 2 / 5)
+
+            self.assertEqual(supplementary_tags(legacy)["GX"], "G1")
+            fused_tags = supplementary_tags(fused)
+            self.assertEqual(fused_tags["UR"], "ACGT")
+            self.assertNotIn("GX", fused_tags)
+            self.assertNotIn("RE", fused_tags)

@@ -19,6 +19,8 @@ try:
 except ImportError:
     from path_layout import config_dir, expression_dir, stats_dir, load_config
 
+from mfsflow.read_stats import load_read_stats
+
 try:
     import matplotlib
     matplotlib.use('Agg')
@@ -559,6 +561,10 @@ def main():
     out_dir = config['out_dir']
     
     stats_output_dir = stats_dir(out_dir)
+    qc = load_read_stats(os.path.join(stats_output_dir, f"{project}.read_stats.json"))
+    read_stats = qc["read_stats"]
+    cov_umi = np.asarray(qc["coverage_umi"], dtype=np.float64)
+    cov_int = np.asarray(qc["coverage_int"], dtype=np.float64)
     if not os.path.exists(stats_output_dir): os.makedirs(stats_output_dir)
     
     # 1. Load Barcode Mapping
@@ -602,32 +608,6 @@ def main():
             ex_st = rstats_exon.get(bc, {'genes': 0, 'gene_set': set()})
             in_st = rstats_intron.get(bc, {'genes': 0, 'gene_set': set()})
             rstats_inex[bc]['genes'] = len(ex_st['gene_set'] | in_st['gene_set'])
-
-    # 3. Load Pre-calculated Read Stats & Coverage
-    stats_json_path = os.path.join(stats_output_dir, f"{project}.read_stats.json")
-    
-    read_stats = collections.defaultdict(lambda: collections.defaultdict(int))
-    cov_umi = np.zeros(100, dtype=np.float64)
-    cov_int = np.zeros(100, dtype=np.float64)
-    
-    if os.path.exists(stats_json_path):
-        print(f"Loading pre-calculated stats from {stats_json_path}")
-        with open(stats_json_path, 'r') as f:
-            data = json.load(f)
-            # Reconstruct defaultdict from JSON dict
-            raw_stats = data.get("read_stats", {})
-            for k, v in raw_stats.items():
-                read_stats[k] = v
-                
-            cov_umi_list = data.get("coverage_umi", [])
-            cov_int_list = data.get("coverage_int", [])
-            
-            if cov_umi_list:
-                cov_umi = np.array(cov_umi_list, dtype=np.float64)
-            if cov_int_list:
-                cov_int = np.array(cov_int_list, dtype=np.float64)
-    else:
-        print("Warning: Pre-calculated stats not found. Plots will be missing.")
 
     # 4. Plots and Tables
     out_prefix = os.path.join(stats_output_dir, project)

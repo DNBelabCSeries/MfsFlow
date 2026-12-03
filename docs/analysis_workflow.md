@@ -27,26 +27,18 @@ flowchart TD
     G -->|Summarising resume| N
 
     subgraph FILTERING[Filtering: FASTQ to tagged BAM chunks]
-        H[Determine barcode source and FASTQ groups] --> H1{Input layout}
-        H1 -->|Normal FASTQ or few large files| H2[SeqKit split into FASTQ chunks]
-        H1 -->|Samplesheet + many small FASTQ files| H3[Weighted direct batches<br/>skip physical split]
-        H2 --> H4[fqfilter.py in parallel]
-        H3 --> H4
+        H[Determine barcode source and FASTQ groups] --> H1{Rust streaming available?}
+        H1 -->|Yes| H4[Rust FASTQ filtering]
+        H1 -->|Fallback| H2[Parallel FASTQ chunks or direct grouped batches]
+        H2 --> H4B[FASTQ filtering]
         H4 --> H5[Extract BC / UMI / cDNA<br/>check pattern and quality]
-        H5 --> H6[Write raw tagged BAM<br/>BCstats and Q30 statistics]
-        H6 --> H7[Merge BCstats and Q30 statistics]
-        H7 --> H8{Barcode mode}
-        H8 -->|Samplesheet + discover| H9[Use BCstats read counts<br/>choose manual or auto barcode set]
-        H8 -->|Samplesheet + manual/auto| H10[Use samplesheet barcode mapping]
-        H8 -->|Embedded barcode + discover| H11[Barcode discovery and detection]
-        H8 -->|Embedded barcode + fixed mode| H12[Barcode detection / expected table]
-        H9 --> H13[Barcode correction]
-        H10 --> H13
-        H11 --> H13
-        H12 --> H13
-        H13 --> H14{stream_bc_correction}
-        H14 -->|false, default| H15[correct_BCtag.py<br/>write UMI and Internal BAM chunks]
-        H14 -->|true| H16[Keep raw tagged BAM chunks<br/>correct during Mapping]
+        H4B --> H5
+        H5 --> H6{Eligible fixed samplesheet barcodes?}
+        H6 -->|Yes| H15[Correct and write UMI/Internal BAM chunks directly]
+        H6 -->|No| H7[Write raw tagged BAM<br/>merge barcode statistics and discover barcodes if needed]
+        H7 --> H14{stream_bc_correction}
+        H14 -->|false, default| H15
+        H14 -->|true| H16[Keep raw chunks for Mapping-time correction]
     end
     H15 --> S1[Validate Filtering artifacts<br/>write manifest + success marker]
     H16 --> S1
@@ -73,31 +65,22 @@ flowchart TD
     S2 --> L
 
     subgraph COUNTING[Counting: aligned BAM to matrices and tagged outputs]
-        L[Prepare feature annotation and SAF] --> L1[featureCounts on UMI BAM]
-        L --> L2[featureCounts on Internal BAM]
-        L1 --> L3[Exon / assignment tags / summary]
-        L2 --> L3
-        L3 --> L4[Python FC-BAM post-processing<br/>gene tags, read stats, coverage]
-        L4 --> L5[Build GeneTagged BAM<br/>usually still unsorted]
-        L5 --> L6{Coordinate index available?}
-        L6 -->|yes| L7[Use indexed BAM]
-        L6 -->|SO:unsorted or no index| L8[samtools sort temporary BAM<br/>build temporary index]
-        L7 --> L9[DGE pass 1 by chromosome chunks]
-        L8 --> L9
-        L9 --> L10[Persist count bundles in SQLite temp store]
-        L10 --> L11[Bounded parallel UMI clustering<br/>correction and saturation counts]
-        L11 --> L12[Write MEX matrices<br/>exon / intron / exon+intron]
-        L12 --> L13{Optional outputs}
-        L13 -->|make_h5ad| L14[Export H5AD]
-        L13 -->|make_sorted_bam or make_ub_bam| L15[Write UB-corrected BAM<br/>and index when requested]
+        L[Prepare GTF and SAF] --> L1{Compatible fused hybrid path?}
+        L1 -->|Default when supported| L2[Rust count-dge Pass 1<br/>read STAR BAMs and assign fragments]
+        L2 --> L3[Aggregate reads and cluster UMIs by well and gene]
+        L3 --> L4[Write MEX and Counting QC summaries]
+        L3 -->|UB BAM requested| L5[Reread STAR BAMs in Pass 2<br/>write tags and sort if requested]
+        L1 -->|Fallback| L6[featureCounts + DGE<br/>matrix-only path when eligible]
+        L4 -->|make_h5ad| L7[Export H5AD]
     end
-    L14 --> S3[Validate Counting artifacts<br/>matrix structure and manifest + success marker]
-    L15 --> S3
-    L12 --> S3
+    L4 --> S3[Validate Counting outputs<br/>record actual backend in stage manifest]
+    L5 --> S3
+    L6 --> S3
+    L7 --> S3
     S3 --> N
 
     subgraph SUMMARISING[Summarising: statistics and QC artifacts]
-        N[Load read stats, matrices, Q30 and coverage] --> N1[Generate per-well and global stats]
+        N[Load read stats, per-well matrix summary, Q30 and coverage] --> N1[Generate per-well and global stats]
         N1 --> N2[Generate saturation and gene-body coverage]
         N2 --> N3[Write stats TSV / PDFs / QC JSON]
     end
@@ -105,8 +88,8 @@ flowchart TD
     S4 --> R[Generate HTML report]
 
     R --> R1[Select auto or manual template]
-    R1 --> R2[Embed summary, plate maps, QC plots and per-well tables]
-    R2 --> R3[Move deliverables to outs/]
+    R1 --> R2[Embed QC, configured parameters and actual Counting backend]
+    R2 --> R3[Export deliverables, run manifest and diagnostics to outs/]
 
     P[Failure at any stage] --> Q[Generate partial HTML report<br/>from completed artifacts, then return failure]
 ```
@@ -147,7 +130,7 @@ The preflight also persists any resolved executable fallback, such as the pigz c
 
 Filtering converts FASTQ records into tagged BAM chunks.
 
-`fqfilter.py` processes synchronized R1/R2 records. For each PE pair it:
+Rust filtering or its Python fallback processes synchronized R1/R2 records. For each PE pair it:
 
 - extracts BC, UMI, and cDNA according to the base definition;
 - checks sequence patterns;
@@ -156,7 +139,7 @@ Filtering converts FASTQ records into tagged BAM chunks.
 - records one pair-level count in `BCstats.txt` for accepted records;
 - records Q30 base statistics.
 
-The stage then merges barcode/Q30 statistics, performs barcode discovery when required, and either:
+Eligible fixed samplesheet barcodes can be corrected during Rust filtering and written directly to UMI/Internal BAM chunks. Other modes write raw tagged chunks, merge barcode/Q30 statistics, perform discovery when required, and either:
 
 - corrects barcode tags immediately and produces separate UMI/Internal BAM chunks; or
 - keeps raw tagged chunks for streaming correction during Mapping.
@@ -179,30 +162,26 @@ Main outputs:
 
 ### 5. Counting and DGE
 
-Counting has two logical parts.
+The default `hybrid` strategy uses Rust `mfs-accel count-dge` when the
+compatible accelerator is available and fused Counting is enabled.
 
-**Feature assignment and statistics**
+- **Pass 1** reads the STAR BAMs directly, assigns paired fragments to exons
+  first and attempts intron assignment where eligible. It aggregates counts
+  and QC, then clusters UMIs by well and gene and writes sparse MEX matrices.
+- **Pass 2** runs when a UB BAM is requested. It rereads the STAR BAMs, writes
+  the assignment and corrected UMI tags, and streams records to `samtools sort`
+  when a sorted BAM is requested. This path writes the final BAM and its
+  index without featureCounts or GeneTagged intermediate BAMs. Sorting may
+  use spill files under `performance_opts.tmp_root`.
+- H5AD export is controlled separately by `make_h5ad`.
 
-- builds SAF annotation from the final GTF;
-- runs featureCounts on UMI and Internal BAMs;
-- assigns Exon, Intron, Intergenic, Ambiguity, and Unmapped categories;
-- keeps read-level tags such as `CB`, `UR/UB`, `GX`, and `RE`;
-- accumulates pair-aware per-well read statistics and gene-body coverage;
-- writes the combined GeneTagged BAM.
-
-**DGE matrix generation**
-
-- detects whether the GeneTagged BAM is already indexed;
-- if it is `SO:unsorted`, sorts a temporary coordinate-sorted copy and indexes it;
-- performs chromosome/chunk-based pass-1 counting;
-- stores large intermediate count bundles in a temporary SQLite store;
-- clusters UMIs with bounded worker scheduling;
-- writes exon, intron, and exon+intron matrices in 10x-compatible MEX format;
-- optionally exports H5AD and UB-corrected BAM outputs.
+An incompatible or disabled accelerator, or the `two_pass` counting
+strategy, uses featureCounts and DGE. The fallback can run in matrix-only mode
+when eligible. The Counting manifest records the backend that completed the job.
 
 ### 6. Summarising
 
-The statistics stage reads the durable outputs from Counting and produces:
+The statistics stage reads the Counting QC outputs and reuses the per-well matrix summary when available. It produces:
 
 - per-well read and mapping statistics;
 - gene/UMI counts and QC summaries;
@@ -221,7 +200,14 @@ The CLI generates the report after the pipeline stages complete. The report sele
 - per-well QC distributions;
 - per-well sortable statistics;
 - sequencing quality, saturation, gene-body coverage, and feature distributions;
-- configuration and output summaries.
+- requested settings, the backend recorded in the successful Counting manifest,
+  and effective final BAM sort settings for fused runs that produced a sorted BAM.
+
+`outs/run_manifest.json` includes the same Counting execution metadata.
+`outs/diagnostics/stages/` contains the stage manifests. Set
+`MFSFLOW_PROFILE_BAM_WRITEBACK=1` to include Pass 2 timings in
+`outs/diagnostics/logs/pipeline.log`. Older runs without execution metadata
+display “Not recorded” for the backend.
 
 If a stage fails, the same report path is attempted with `_analysis_failed=true`, so completed artifacts can still be inspected. The original pipeline exception is then returned to the caller.
 

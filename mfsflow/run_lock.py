@@ -1,8 +1,10 @@
 """Single-writer lock for a pipeline output directory."""
 
+import fcntl
 import json
 import os
 import socket
+from contextlib import contextmanager
 from datetime import datetime
 
 
@@ -25,8 +27,19 @@ class OutputRunLock:
             return False
         return True
 
+    @contextmanager
+    def _guard(self):
+        # Keep a stable inode for contenders even as the owner file is replaced.
+        with open(self.path + ".guard", "a+b") as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            yield
+
     def acquire(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with self._guard():
+            self._acquire_guarded()
+
+    def _acquire_guarded(self):
         payload = {
             "pid": os.getpid(),
             "host": socket.gethostname(),
@@ -70,7 +83,7 @@ class OutputRunLock:
                 os.remove(self.path)
             except OSError as exc:
                 raise RuntimeError(f"Could not remove stale output lock {self.path}: {exc}") from exc
-            return self.acquire()
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
 
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -88,14 +101,15 @@ class OutputRunLock:
         if not self._acquired:
             return
         try:
-            owner = None
-            try:
-                with open(self.path, "r", encoding="utf-8") as handle:
-                    owner = json.load(handle)
-            except (OSError, ValueError):
+            with self._guard():
                 owner = None
-            if isinstance(owner, dict) and owner.get("pid") == os.getpid() and owner.get("host") == socket.gethostname():
-                os.remove(self.path)
+                try:
+                    with open(self.path, "r", encoding="utf-8") as handle:
+                        owner = json.load(handle)
+                except (OSError, ValueError):
+                    owner = None
+                if isinstance(owner, dict) and owner.get("pid") == os.getpid() and owner.get("host") == socket.gethostname():
+                    os.remove(self.path)
         finally:
             self._acquired = False
 

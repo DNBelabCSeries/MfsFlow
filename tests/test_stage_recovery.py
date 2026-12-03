@@ -18,7 +18,11 @@ class CountingRecoveryTests(unittest.TestCase):
             python_exec="python3",
             tools=SimpleNamespace(samtools="samtools"),
             resolve_script=lambda name: name,
-            config={"make_stats": True},
+            config={
+                "make_stats": True,
+                "make_sorted_bam": True,
+                "performance_opts": {"fused_counting_dge": False},
+            },
         )
 
     def create_counting_inputs(self, outdir):

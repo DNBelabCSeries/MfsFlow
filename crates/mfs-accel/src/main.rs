@@ -1,6 +1,8 @@
 mod correct_bc;
+mod count_dge;
 mod dge;
 mod fc_postprocess;
+mod feature_counts;
 mod fqfilter;
 
 use anyhow::Result;
@@ -25,6 +27,8 @@ enum Commands {
     FqfilterStream(fqfilter::FqfilterStreamArgs),
     /// Parallel DGE counting, UMI clustering, MEX matrix export, and UB BAM output
     Dge(dge::DgeArgs),
+    /// Fused Counting + DGE directly from STAR BAMs with single final BAM output
+    CountDge(count_dge::CountDgeArgs),
 }
 
 fn main() -> Result<()> {
@@ -35,5 +39,6 @@ fn main() -> Result<()> {
         Commands::Fqfilter(args) => fqfilter::run(args),
         Commands::FqfilterStream(args) => fqfilter::run_stream(args),
         Commands::Dge(args) => dge::run(args),
+        Commands::CountDge(args) => count_dge::run(args),
     }
 }

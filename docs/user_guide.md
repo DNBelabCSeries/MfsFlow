@@ -29,13 +29,14 @@ FASTQ Files → Filtering → Mapping → Counting → Summarising → Reports
 - STAR alignment to reference genome
 - Supports both UMI and internal read mapping
 - Streaming barcode correction (optional)
-- BAM file sorting and indexing
+- Separate unsorted STAR BAMs for the available UMI and Internal branches
 
 ### Stage 3: Counting
-- FeatureCounts for read quantification
+- Rust `mfs-accel count-dge` for compatible hybrid Counting, with featureCounts and DGE as the fallback
 - UMI deduplication (Hamming distance-based)
 - Support for exon and intron counting
 - Downsampling for saturation analysis
+- Optional final UB-corrected BAM, with sorting and indexing when requested
 
 ### Stage 4: Summarising
 - Quality control metrics calculation

@@ -73,7 +73,7 @@ jobs:
           mfsflow/software/seqkit version
 
   package:
-    name: Build and inspect wheel
+    name: Build and test Linux x86_64 wheel
     runs-on: ubuntu-latest
     needs: tests
 
@@ -86,22 +86,53 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Set up Rust for the bundled accelerator
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install native build and runtime dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libgomp1 musl-tools
+
+      - name: Build bundled accelerator from this checkout
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path crates/mfs-accel/Cargo.toml
+          install -m 755 crates/mfs-accel/target/x86_64-unknown-linux-musl/release/mfs-accel mfsflow/software/mfs-accel
+          install -m 644 crates/mfs-accel/COPYING mfsflow/software/mfs-accel.COPYING
+
       - name: Build wheel
         run: |
           python -m pip install --upgrade pip build
-          python -m build --wheel --outdir dist
+          python -m build --wheel --outdir dist --config-setting=--build-option=--plat-name=linux_x86_64
 
       - name: Install wheel without dependencies
         run: python -m pip install --no-deps --target wheel_check dist/*.whl
 
-      - name: Verify packaged resources
+      - name: Test installed resources and Counting
+        env:
+          MFSFLOW_REQUIRE_PACKAGED_ACCEL: "1"
+          MFSFLOW_PARITY_ACCEL: ${{ github.workspace }}/wheel_check/mfsflow/software/mfs-accel
+          MFSFLOW_PARITY_FEATURECOUNTS: ${{ github.workspace }}/wheel_check/mfsflow/software/featureCounts
+          MFSFLOW_PARITY_SAMTOOLS: ${{ github.workspace }}/wheel_check/mfsflow/software/samtools
         run: |
+          python -m pip install -r requirements.txt
           cd /tmp
           PYTHONPATH="$GITHUB_WORKSPACE/wheel_check:$GITHUB_WORKSPACE" \
-            python -m unittest tests.test_package_data -v
+            python -m unittest tests.test_package_data tests.test_count_dge_parity -v
+
+      - name: Upload tested wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: mfsflow-linux-x86_64-wheel
+          path: dist/*.whl
+          if-no-files-found: error
 
   rust:
-    name: Rust stitcher checks
+    name: Rust and Counting parity checks
     runs-on: ubuntu-latest
 
     steps:
@@ -127,3 +158,18 @@ jobs:
         run: |
           cargo test --locked --manifest-path crates/mfs-stitcher/Cargo.toml
           cargo test --locked --manifest-path crates/mfs-accel/Cargo.toml
+
+      - name: Set up Python for Counting parity
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compare default Rust Counting with featureCounts
+        env:
+          MFSFLOW_PARITY_ACCEL: ${{ github.workspace }}/crates/mfs-accel/target/debug/mfs-accel
+          MFSFLOW_PARITY_FEATURECOUNTS: ${{ github.workspace }}/mfsflow/software/featureCounts
+          MFSFLOW_PARITY_SAMTOOLS: ${{ github.workspace }}/mfsflow/software/samtools
+        run: |
+          python -m pip install -r requirements.txt
+          cargo build --locked --manifest-path crates/mfs-accel/Cargo.toml
+          python -m unittest tests.test_count_dge_parity -v

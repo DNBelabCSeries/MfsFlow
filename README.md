@@ -26,6 +26,7 @@ MfsFlow comes with bundled bioinformatics tools in the `software/` directory:
 - **Pigz**: For parallel gzip compression
 - **Seqkit**: For FASTQ manipulation
 - **FeatureCounts** (from Subread): For read counting
+- **mfs-accel**: Rust accelerator built from the same checkout for the CI-tested Linux x86_64 wheel
 
 The pipeline automatically resolves these tools from the `software/` directory on Linux systems. No manual installation required.
 On macOS, install compatible native versions of these tools separately and make
@@ -255,7 +256,9 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+The MfsFlow Python package is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+The bundled standalone `mfs-accel` executable (which includes exon assignment code derived from Subread `featureCounts`) is distributed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). Full source code is located in [`crates/mfs-accel/`](crates/mfs-accel), and the license text is provided in [`crates/mfs-accel/COPYING`](crates/mfs-accel/COPYING) and [`mfsflow/software/mfs-accel.COPYING`](mfsflow/software/mfs-accel.COPYING).
 
 ## 📧 Contact
 

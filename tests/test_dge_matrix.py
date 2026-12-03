@@ -49,6 +49,48 @@ class DgeMatrixTests(unittest.TestCase):
             output_dir = os.path.join(tmpdir, "expression", "sample.exon.umi")
             self.assertEqual(os.listdir(output_dir), [])
 
+    def test_streamed_pass1_merges_batches_before_umi_correction(self):
+        from contextlib import ExitStack
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from mfsflow.scripts import dge_analysis as dge
+
+        def record(umi):
+            tags = {"CB": "A1", "GX": "G1", "RE": "E", "UR": umi}
+            return SimpleNamespace(is_unmapped=False, get_tag=tags.__getitem__)
+
+        with tempfile.TemporaryDirectory() as tmpdir, ExitStack() as cleanup:
+            root = Path(tmpdir)
+            (root / "sample.final_annot.gtf").write_text(
+                'chr1\tT\texon\t1\t100\t.\t+\t.\tgene_id "G1"; gene_name "G1";\n'
+            )
+            (root / "config").mkdir()
+            (root / "config" / "expect_id_barcode.tsv").write_text("wellID\nA1\n")
+            store, path = dge.open_pass1_store(tmpdir, "sample")
+            cleanup.callback(dge.close_pass1_store, store, path)
+            counts = dge.Pass1Counts({"A1"}, {"G1"}, True, True)
+            for batch in (["ACGT", "ACGT"], ["ACGA"]):
+                for umi in batch:
+                    counts.add(record(umi))
+                dge.store_pass1_result(store, *counts.result())
+                counts.clear()
+            dge.finalize_pass1_store(store)
+
+            config = {
+                "out_dir": tmpdir, "project": "sample", "make_h5ad": False,
+                "counting_opts": {"Ham_Dist": 0}, "make_stats": True,
+            }
+            with mock.patch.object(dge, "_prepare_indexed_bam") as prepare:
+                for distance, expected_umis in [(0, 2), (1, 1)]:
+                    config["counting_opts"]["Ham_Dist"] = distance
+                    dge.process_bam_and_matrix(None, None, config, 1, pass1_store=store)
+                    for kind, expected in [("read", 3), ("umi", expected_umis)]:
+                        path = root / "expression" / f"sample.exon.{kind}" / "matrix.mtx.gz"
+                        with gzip.open(path, "rt") as handle:
+                            self.assertEqual(handle.read().splitlines()[-1], f"1 1 {expected}")
+                prepare.assert_not_called()
+
     def test_run_rust_dge_writes_spec_invokes_binary_and_cleans_up(self):
         import json
         from mfsflow.scripts.dge_analysis import run_rust_dge
@@ -78,12 +120,13 @@ class DgeMatrixTests(unittest.TestCase):
                     "samtools",
                     tmpdir,
                     16,
+                    performance_opts={"max_dge_workers": 3},
                 )
 
             self.assertEqual(len(seen_specs), 1)
             self.assertEqual(seen_specs[0]["barcodes"], ["A1", "A2"])
             self.assertEqual(seen_specs[0]["genes"], [["G1", "Gene1"]])
-            self.assertEqual(seen_specs[0]["threads"], 16)
+            self.assertEqual(seen_specs[0]["threads"], 3)
             self.assertFalse(any(name.endswith(".json") for name in os.listdir(tmpdir)))
 
 

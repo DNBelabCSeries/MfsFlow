@@ -154,7 +154,7 @@
               <span>🎯</span> 交付给客户/下游的标准路径
             </h4>
             <p class="text-xs text-blue-950/80 leading-relaxed">
-              <code>outs/</code> 是专为交付和下游对接设计的干净视图。所有的中间过程临时切片（如分块未比对 BAM、多进程 SQLite 临时库）均保存在中间目录，交付目录只保留经过坐标排序、索引构建、UMI 聚类校正后的最终成果。
+              <code>outs/</code> 是专为交付和下游对接设计的干净视图。交付目录包含报告、表达矩阵、按配置生成的最终 BAM 及诊断资料。实际计数后端和融合路径的排序设置记录在 <code>run_manifest.json</code> 中。
             </p>
           </div>
 
@@ -338,7 +338,7 @@
               <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
               <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">基因通用符号 (Symbol)</td>
               <td class="py-2.5 px-4 text-slate-700">生物学通用基因符号（如 <code>Gm37381</code>、<code>TP53</code>），方便直观检索。</td>
-              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 (featureCounts)</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">计数（count-dge 或 featureCounts 路径）</td>
             </tr>
             <tr class="bg-rose-50/20 hover:bg-rose-50/40">
               <td class="py-2.5 px-4 font-mono font-bold text-rose-700 whitespace-nowrap">RE</td>
@@ -355,21 +355,21 @@
               <td class="py-2.5 px-4 font-mono font-bold text-rose-600 whitespace-nowrap">XS</td>
               <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
               <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">初筛赋值状态</td>
-              <td class="py-2.5 px-4 text-slate-700">featureCounts 初筛状态（如 <code>Unassigned_NoFeatures</code> 触发内含子挽救；<code>Assigned</code> 命中外显子）。</td>
-              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 (featureCounts)</td>
+              <td class="py-2.5 px-4 text-slate-700">外显子归属的初筛状态（如 <code>Unassigned_NoFeatures</code> 触发内含子挽救；<code>Assigned</code> 命中外显子）。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">计数（count-dge 或 featureCounts 路径）</td>
             </tr>
             <tr class="hover:bg-slate-50">
               <td class="py-2.5 px-4 font-mono font-bold text-slate-600 whitespace-nowrap">XT</td>
               <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
               <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">原始特征分配名</td>
-              <td class="py-2.5 px-4 text-slate-700">featureCounts 原始分配的特征或基因名称。</td>
-              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">特征计数 (featureCounts)</td>
+              <td class="py-2.5 px-4 text-slate-700">外显子初筛选中的特征或基因 ID。</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">计数（count-dge 或 featureCounts 路径）</td>
             </tr>
             <tr class="hover:bg-slate-50">
               <td class="py-2.5 px-4 font-mono font-bold text-cyan-700 whitespace-nowrap">SR</td>
               <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">Z (String)</td>
               <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">双通道文库来源</td>
-              <td class="py-2.5 px-4 text-slate-700">文库通道：<code>Internal</code>（内部引物通道，无 UMI）或 <code>umi</code>（末端捕获通道，含 UMI）。</td>
+              <td class="py-2.5 px-4 text-slate-700">文库通道：<code>Internal</code>（内部引物通道，无 UMI）或 <code>UMI</code>（末端捕获通道，含 UMI）。</td>
               <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">通道分流</td>
             </tr>
 

@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from mfsflow.path_layout import expression_dir, stage_state_dir, stats_dir
+from mfsflow.read_stats import load_read_stats
 from mfsflow.stages import COUNTING, FILTERING, MAPPING, SUMMARISING
 
 
@@ -78,6 +79,8 @@ def _config_digest(config, digest_version=2):
                 "min_free_gb",
                 "disk_space_multiplier",
                 "max_dge_workers",
+                "bam_sort_threads",
+                "bam_sort_memory_mb",
             ):
                 performance.pop(key, None)
     encoded = json.dumps(stable_config, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -385,6 +388,11 @@ def _required_counting_bams(runtime):
     return []
 
 
+def _validate_counting_qc(runtime):
+    if _config_bool(runtime.config.get("make_stats"), default=True):
+        load_read_stats(os.path.join(stats_dir(runtime.out_dir), f"{runtime.project}.read_stats.json"))
+
+
 def _validate_required_counting_bams(runtime):
     for bam, index in _required_counting_bams(runtime):
         if not _nonempty_file(bam):
@@ -491,7 +499,7 @@ def stage_artifacts(runtime, stage):
             patterns.append(_unused_bc_stats_path(runtime))
         return _glob_files(patterns)
     if stage == COUNTING:
-        return _glob_files([
+        patterns = [
             os.path.join(expression_dir(out_dir), f"{project}.*", "matrix.mtx.gz"),
             os.path.join(expression_dir(out_dir), f"{project}.*", "barcodes.tsv.gz"),
             os.path.join(expression_dir(out_dir), f"{project}.*", "features.tsv.gz"),
@@ -499,7 +507,10 @@ def stage_artifacts(runtime, stage):
             os.path.join(out_dir, f"{project}.filtered.Aligned.GeneTagged*.bam"),
             os.path.join(stats_dir(out_dir), f"{project}.*saturation_dist.json"),
             os.path.join(stats_dir(out_dir), f"{project}.cell_matrix_stats.json"),
-        ])
+        ]
+        if _config_bool(runtime.config.get("make_stats"), default=True):
+            patterns.append(os.path.join(stats_dir(out_dir), f"{project}.read_stats.json"))
+        return _glob_files(patterns)
     if stage == SUMMARISING:
         return _glob_files([
             os.path.join(stats_dir(out_dir), f"{project}.stats.tsv"),
@@ -546,6 +557,7 @@ def _validate_stage_outputs(runtime, stage, artifacts):
         _validate_expression_bundles(runtime, full_check=False)
         _validate_required_h5ad(runtime)
         _validate_required_counting_bams(runtime)
+        _validate_counting_qc(runtime)
     elif stage == SUMMARISING and _config_bool(runtime.config.get("make_stats", True), default=True):
         table = os.path.join(stats_dir(out_dir), f"{project}.stats.tsv")
         if not _nonempty_file(table):
@@ -565,7 +577,7 @@ def invalidate_stage_success(runtime, stage):
             os.remove(path)
 
 
-def record_stage_success(runtime, stage):
+def record_stage_success(runtime, stage, *, execution=None):
     """Validate outputs and atomically write a manifest and success marker."""
     artifacts = stage_artifacts(runtime, stage)
     _validate_stage_outputs(runtime, stage, artifacts)
@@ -585,6 +597,8 @@ def record_stage_success(runtime, stage):
         "config_sha256": _config_digest(runtime.config),
         "artifacts": [_artifact_record(path) for path in artifacts],
     }
+    if execution is not None:
+        payload["execution"] = execution
     try:
         manifest_tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         os.replace(manifest_tmp, manifest_path)
@@ -625,6 +639,8 @@ def validate_stage_manifest(runtime, stage):
         if stage == SUMMARISING and not _config_bool(runtime.config.get("make_stats", True), default=True):
             return payload
         raise RuntimeError(f"Stage {stage} manifest contains no artifacts: {manifest_path}")
+    if stage == COUNTING:
+        _validate_counting_qc(runtime)
     changed = []
     for artifact in artifacts:
         path = artifact.get("path", "")
@@ -725,3 +741,4 @@ def validate_resume_inputs(runtime):
         _validate_expression_bundles(runtime, full_check=True)
         _validate_required_h5ad(runtime)
         _validate_required_counting_bams(runtime)
+        _validate_counting_qc(runtime)

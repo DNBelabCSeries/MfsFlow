@@ -45,7 +45,15 @@ After a successful report/export step, customer-facing deliverables are copied o
 hard-linked into `outs/`. Working artifacts remain in `XPRESS_PROCESSING/`, so an
 interrupted run can be resumed without reconstructing configuration or barcode
 tables. Failed runs create `<project>_partial_report.html` and
-`partial_run_manifest.json` but do not export expression matrices or BAMs.
+`partial_run_manifest.json`. Their diagnostic snapshot goes in
+`outs/diagnostics/partial/`, separate from the last successful run.
+
+The report and `run_manifest.json` record the backend that completed Counting.
+For fused runs with a sorted BAM, they also record the effective sorting threads
+and per-thread memory setting. The stage manifest is copied to
+`outs/diagnostics/stages/Counting.manifest.json`. With
+`MFSFLOW_PROFILE_BAM_WRITEBACK=1`, Pass 2 timings are exported in
+`outs/diagnostics/logs/pipeline.log`.
 
 ## Configuration Files
 

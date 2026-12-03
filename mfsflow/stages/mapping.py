@@ -56,19 +56,16 @@ def _clear_previous_mapping_outputs(runtime):
 def _filtering_manifest_bams(runtime):
     """Return validated Filtering BAM paths, including an earlier tmp root."""
     manifest_path = os.path.join(stage_state_dir(runtime.out_dir), f"{FILTERING}.manifest.json")
-    if not os.path.isfile(manifest_path):
-        return []
     try:
         with open(manifest_path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
-    except (OSError, ValueError):
-        return []
-    return sorted(
-        artifact.get("path")
-        for artifact in (payload.get("artifacts") or [])
-        if str(artifact.get("path") or "").endswith(".bam")
-        and os.path.isfile(artifact.get("path") or "")
-    )
+    except FileNotFoundError:
+        return None
+    paths = sorted(a["path"] for a in payload["artifacts"] if a["path"].endswith(".bam"))
+    for path in paths:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Missing Filtering manifest BAM: {path}")
+    return paths
 
 
 def run_mapping_stage(runtime, run_stage_cmd, umi_chunks=None, int_chunks=None):
@@ -89,67 +86,28 @@ def run_mapping_stage(runtime, run_stage_cmd, umi_chunks=None, int_chunks=None):
     resolve_script = runtime.resolve_script
 
     log_info("Starting Mapping Stage")
+    manifest = _filtering_manifest_bams(runtime) if runtime.which_stage == "Mapping" else None
+
+    def find_chunks(suffix):
+        if manifest is not None:
+            return [path for path in manifest if path.endswith(suffix)]
+        return sorted(glob.glob(os.path.join(tmp_merge_path, f"{glob.escape(project)}*{suffix}")))
+
+    def select_inputs(source, provided):
+        chunks = [] if manifest is not None else list(provided or [])
+        chunks = chunks or find_chunks(f".filtered.tagged.{source}.bam") or find_chunks(".raw.tagged.bam")
+        if chunks:
+            return chunks, ",".join(chunks)
+        legacy = os.path.join(analysis_dir, f"{project}.filtered.tagged.{source}.unmapped.bam")
+        if (manifest is None or legacy in manifest) and os.path.isfile(legacy):
+            return [], legacy
+        if source == "umi" and runtime.which_stage == "Mapping":
+            raise FileNotFoundError("Could not find input BAMs for Mapping stage (UMI).")
+        return [], ""
+
+    umi_chunks, umi_arg = select_inputs("umi", umi_chunks)
+    int_chunks, int_arg = select_inputs("internal", int_chunks)
     _clear_previous_mapping_outputs(runtime)
-
-    umi_chunks = list(umi_chunks or [])
-    int_chunks = list(int_chunks or [])
-    umi_arg = ""
-    int_arg = ""
-
-    def find_chunks(suffix_pattern):
-        found = glob.glob(os.path.join(tmp_merge_path, suffix_pattern))
-        return sorted(found)
-
-    manifest_bams = _filtering_manifest_bams(runtime) if runtime.which_stage == "Mapping" else []
-
-    def find_manifest_chunks(suffix):
-        return [path for path in manifest_bams if path.endswith(suffix)]
-
-    if umi_chunks:
-        umi_arg = ",".join(umi_chunks)
-    else:
-        disk_umi_chunks = find_chunks(f"{project}*.filtered.tagged.umi.bam") or find_manifest_chunks(
-            ".filtered.tagged.umi.bam"
-        )
-        if disk_umi_chunks:
-            log_info(f"Found {len(disk_umi_chunks)} UMI chunks on disk.")
-            umi_chunks = disk_umi_chunks
-            umi_arg = ",".join(disk_umi_chunks)
-        else:
-            disk_raw_chunks = find_chunks(f"{project}*.raw.tagged.bam") or find_manifest_chunks(".raw.tagged.bam")
-            if disk_raw_chunks:
-                log_info(f"Found {len(disk_raw_chunks)} raw tagged chunks on disk for streaming UMI correction.")
-                umi_chunks = disk_raw_chunks
-                umi_arg = ",".join(disk_raw_chunks)
-            else:
-                legacy_umi = os.path.join(analysis_dir, f"{project}.filtered.tagged.umi.unmapped.bam")
-                if os.path.exists(legacy_umi):
-                    umi_arg = legacy_umi
-                elif runtime.which_stage == "Mapping":
-                    raise FileNotFoundError(
-                        f"Could not find input BAMs for Mapping stage. Checked for chunks in {tmp_merge_path} and merged file {legacy_umi}"
-                    )
-
-    if int_chunks:
-        int_arg = ",".join(int_chunks)
-    else:
-        disk_int_chunks = find_chunks(f"{project}*.filtered.tagged.internal.bam") or find_manifest_chunks(
-            ".filtered.tagged.internal.bam"
-        )
-        if disk_int_chunks:
-            log_info(f"Found {len(disk_int_chunks)} Internal chunks on disk.")
-            int_chunks = disk_int_chunks
-            int_arg = ",".join(disk_int_chunks)
-        else:
-            disk_raw_chunks = find_chunks(f"{project}*.raw.tagged.bam") or find_manifest_chunks(".raw.tagged.bam")
-            if disk_raw_chunks:
-                log_info(f"Found {len(disk_raw_chunks)} raw tagged chunks on disk for streaming internal correction.")
-                int_chunks = disk_raw_chunks
-                int_arg = ",".join(disk_raw_chunks)
-            else:
-                legacy_int = os.path.join(analysis_dir, f"{project}.filtered.tagged.internal.unmapped.bam")
-                if os.path.exists(legacy_int):
-                    int_arg = legacy_int
 
     map_cmd = [
         python_exec,
