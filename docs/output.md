@@ -241,6 +241,29 @@ Cell barcode annotations.
 - `barcode`: Cell barcode sequence
 - `well_id`: Well ID (if available)
 
+#### Export count, FPKM, and TPM tables
+
+```bash
+python -m mfsflow.scripts.mtx_to_tsv \
+    --matrix-dir XPRESS_PROCESSING/expression/Sample01.exon.read \
+    --gtf /path/to/reference/genes/genes.gtf.gz \
+    --outdir expression_tsv
+```
+
+The input directory can contain plain or gzip-compressed `matrix.mtx`,
+`features.tsv` (or `genes.tsv`), and `barcodes.tsv`. The three output TSVs keep
+the input gene and barcode order and start with `gene_id` and `gene_name` columns.
+Use the matching reference GTF. Gene length is the sum of distinct annotated
+exonic bases across isoforms. Genes with counts but no matching exons cause an
+error. All-zero barcodes remain zero in every table.
+
+`count.tsv` preserves the input counts. For each barcode, FPKM uses the sum of
+counts present in that matrix column as the library size, and TPM scales the
+sum of counts per kilobase to one million. Use `<project>.exon.read` for
+fragment-based interpretation on paired-end data. UMI input produces
+length-normalized UMI values. The dense TSV files can be much larger than the
+sparse input.
+
 #### Reading MEX in Python
 
 The MEX matrix is stored as genes x cells. Most downstream tools expect cells x genes,

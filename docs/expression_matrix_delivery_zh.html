@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>单细胞表达矩阵交付说明 · MfsFlow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #162a2b;
+      --muted: #5d7071;
+      --brand: #0d5c50;
+      --brand-deep: #093d36;
+      --brand-soft: #e7f3ef;
+      --brand-line: #cfe4de;
+      --gold: #c9973f;
+      --surface: #ffffff;
+      --canvas: #f2f6f4;
+      --line: #dbe7e3;
+      --gutter: clamp(1.25rem, 4.5vw, 3.2rem);
+      --shadow: 0 24px 70px rgba(10, 55, 47, 0.12);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    }
+
+    *,
+    *::before,
+    *::after { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 0%, #dceee8 0, transparent 38%),
+        radial-gradient(circle at 92% 10%, #f6ead6 0, transparent 34%),
+        var(--canvas);
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::selection { background: #c9e6dd; color: var(--brand-deep); }
+
+    .skip-link {
+      position: absolute;
+      left: 1rem;
+      top: -4rem;
+      z-index: 10;
+      padding: 0.65rem 1rem;
+      border-radius: 999px;
+      background: var(--brand-deep);
+      color: #fff;
+      text-decoration: none;
+      transition: top 0.2s ease;
+    }
+    .skip-link:focus { top: 1rem; }
+
+    .page {
+      width: min(100%, 68rem);
+      margin: 2.5rem auto;
+      overflow: hidden;
+      border-radius: 28px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: clamp(1.9rem, 4.6vw, 3.4rem) var(--gutter);
+      color: #f7fffc;
+      background:
+        linear-gradient(125deg, rgba(7, 42, 37, 0.98) 0%, rgba(10, 76, 65, 0.97) 52%, rgba(20, 124, 104, 0.95) 100%);
+    }
+
+    .hero::before,
+    .hero::after {
+      content: "";
+      position: absolute;
+      border-radius: 50%;
+      pointer-events: none;
+    }
+    .hero::before {
+      width: 26rem;
+      height: 26rem;
+      right: -9rem;
+      top: -12rem;
+      background: radial-gradient(circle, rgba(168, 229, 209, 0.28), rgba(168, 229, 209, 0) 66%);
+    }
+    .hero::after {
+      width: 22rem;
+      height: 22rem;
+      left: -8rem;
+      bottom: -14rem;
+      background: radial-gradient(circle, rgba(226, 185, 105, 0.2), rgba(226, 185, 105, 0) 68%);
+    }
+
+    .hero-inner { position: relative; z-index: 1; }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 2.2rem;
+      color: rgba(255, 255, 255, 0.9);
+      letter-spacing: 0.04em;
+    }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 2.4rem;
+      height: 2.4rem;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 0.75rem;
+      background: rgba(255, 255, 255, 0.1);
+      font-family: var(--font-mono);
+      font-size: 1rem;
+      font-weight: 700;
+    }
+    .brand-name { font-size: 0.82rem; font-weight: 600; text-transform: uppercase; }
+    .brand-sub { opacity: 0.62; font-weight: 400; }
+
+    .eyebrow {
+      margin: 0 0 0.55rem;
+      color: #a8e1d1;
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      max-width: 46rem;
+      margin: 0;
+      font-size: clamp(2rem, 5vw, 3.35rem);
+      font-weight: 750;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+    }
+
+    .lead {
+      max-width: 44rem;
+      margin: 1rem 0 0;
+      color: rgba(240, 255, 250, 0.78);
+      font-size: clamp(0.98rem, 1.8vw, 1.1rem);
+    }
+
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem;
+      margin-top: 1.5rem;
+    }
+    .meta span {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2rem;
+      padding: 0.25rem 0.8rem;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 999px;
+      color: rgba(255, 255, 255, 0.82);
+      background: rgba(255, 255, 255, 0.07);
+      font-size: 0.78rem;
+      letter-spacing: 0.02em;
+    }
+
+    .picks {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+      margin-top: 2.3rem;
+    }
+
+    .pick {
+      position: relative;
+      padding: 1.25rem 1.3rem 1.3rem;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 1.1rem;
+      background: rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(6px);
+    }
+    .pick::after {
+      content: "";
+      position: absolute;
+      left: 1.3rem;
+      right: 1.3rem;
+      bottom: 0;
+      height: 2px;
+      border-radius: 2px;
+      background: linear-gradient(90deg, #8dd8c3, rgba(141, 216, 195, 0));
+    }
+    .pick-number {
+      display: inline-block;
+      margin-bottom: 0.55rem;
+      color: #a8e1d1;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.12em;
+    }
+    .pick h2 {
+      margin: 0 0 0.45rem;
+      color: #ffffff;
+      font-size: 1.02rem;
+      font-weight: 700;
+    }
+    .pick p {
+      margin: 0;
+      color: rgba(239, 255, 250, 0.76);
+      font-size: 0.86rem;
+      line-height: 1.7;
+    }
+    .pick code {
+      color: #d8fff2;
+      background: rgba(4, 36, 31, 0.4);
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+
+    .anchors {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      padding: 0.8rem var(--gutter);
+      border-bottom: 1px solid var(--line);
+      background: #fbfdfc;
+    }
+    .anchors a {
+      padding: 0.4rem 0.75rem;
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 0.8rem;
+      text-decoration: none;
+      transition: color 0.15s ease, background 0.15s ease;
+    }
+    .anchors a:hover,
+    .anchors a:focus-visible {
+      color: var(--brand-deep);
+      background: var(--brand-soft);
+      outline: none;
+    }
+
+    .content { padding: var(--gutter); }
+
+    .section {
+      scroll-margin-top: 1.5rem;
+      padding: 1.9rem 0;
+      border-top: 1px solid var(--line);
+    }
+    .section:first-child { padding-top: 0; border-top: 0; }
+    .section:last-child { padding-bottom: 0; }
+
+    .section-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.9rem;
+      margin-bottom: 1.1rem;
+    }
+    .section-number {
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      width: 2rem;
+      height: 2rem;
+      margin-top: 0.1rem;
+      border-radius: 0.65rem;
+      color: var(--brand);
+      background: var(--brand-soft);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+    .section-head h2 {
+      margin: 0;
+      color: var(--brand-deep);
+      font-size: clamp(1.15rem, 2.4vw, 1.35rem);
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+    }
+    .section-head p {
+      margin: 0.2rem 0 0;
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+
+    p { margin: 0; }
+    .section > p + p { margin-top: 0.75rem; }
+    .section > p { color: #405455; font-size: 0.92rem; }
+
+    code {
+      padding: 0.1em 0.38em;
+      border: 1px solid #cfe4de;
+      border-radius: 0.35em;
+      color: #0d5c50;
+      background: #f0f8f5;
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+      overflow-wrap: anywhere;
+    }
+
+    .table-shell {
+      overflow-x: auto;
+      margin: 0.35rem 0 0.9rem;
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      background: #fff;
+    }
+    .table-shell:focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+
+    table {
+      width: 100%;
+      min-width: 34rem;
+      border-collapse: collapse;
+      text-align: left;
+    }
+    .file-table { min-width: 30rem; }
+    th, td {
+      padding: 0.78rem 0.95rem;
+      border-bottom: 1px solid #e6efec;
+      vertical-align: top;
+      font-size: 0.88rem;
+    }
+    thead th {
+      color: #46615d;
+      background: #f3f8f6;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    thead th code {
+      font-size: 0.95em;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+    tbody tr:last-child th,
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr { transition: background 0.15s ease; }
+    tbody tr:hover { background: #f7fbf9; }
+    tbody th[scope="row"] {
+      width: 13rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    td { color: #435758; }
+    .dir-code { white-space: nowrap; }
+
+    .callout {
+      margin: 0.85rem 0 0;
+      padding: 0.8rem 1rem;
+      border-left: 3px solid var(--gold);
+      border-radius: 0 0.6rem 0.6rem 0;
+      color: #5a4a2b;
+      background: #fcf7ec;
+      font-size: 0.86rem;
+    }
+    .callout strong { color: #6f531d; }
+
+    .tips {
+      display: grid;
+      gap: 0.8rem;
+      margin: 0.4rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+    .tip {
+      display: grid;
+      grid-template-columns: 2rem minmax(0, 1fr);
+      gap: 0.8rem;
+      align-items: start;
+      padding: 0.95rem 1rem;
+      border: 1px solid var(--line);
+      border-radius: 0.9rem;
+      background: linear-gradient(180deg, #ffffff, #fbfdfc);
+    }
+    .tip-number {
+      display: grid;
+      place-items: center;
+      width: 2rem;
+      height: 2rem;
+      border-radius: 50%;
+      color: var(--brand);
+      background: var(--brand-soft);
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-weight: 700;
+    }
+    .tip p { color: #3d5252; font-size: 0.9rem; }
+    .tip strong { color: var(--brand-deep); }
+
+    .formula-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.9rem;
+      margin: 1rem 0;
+    }
+    .formula-card {
+      padding: 1rem 1.05rem;
+      border: 1px solid var(--line);
+      border-radius: 0.9rem;
+      background: #f9fcfb;
+    }
+    .formula-label {
+      display: block;
+      margin-bottom: 0.45rem;
+      color: var(--brand);
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+    }
+    .formula {
+      color: #26423f;
+      font-size: 0.88rem;
+      line-height: 1.9;
+    }
+    .formula code {
+      border: 0;
+      background: transparent;
+      padding: 0;
+      color: inherit;
+      font-size: 1em;
+    }
+    .formula .op {
+      display: inline-block;
+      margin: 0 0.2em;
+      color: #79908c;
+    }
+
+    .note {
+      margin-top: 0.85rem;
+      padding: 0.8rem 1rem;
+      border-radius: 0.7rem;
+      color: #526666;
+      background: #f4f8f7;
+      font-size: 0.84rem;
+    }
+
+    .page-footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 1.1rem var(--gutter);
+      border-top: 1px solid var(--line);
+      color: #7b8d8c;
+      background: #fbfdfc;
+      font-size: 0.76rem;
+    }
+    .page-footer strong { color: #536a67; font-weight: 600; }
+
+    @media (max-width: 720px) {
+      :root { --gutter: 1.15rem; }
+      body { font-size: 15px; }
+      .page { margin: 0; border-radius: 0; box-shadow: none; }
+      .hero { padding: 1.9rem var(--gutter) 1.8rem; }
+      .brand { margin-bottom: 1.6rem; }
+      .picks { grid-template-columns: 1fr; margin-top: 1.7rem; }
+      .anchors { padding: 0.7rem var(--gutter); }
+      .content { padding: 1.25rem var(--gutter) 1.6rem; }
+      .section { padding: 1.5rem 0; }
+      .section-head { gap: 0.7rem; }
+      .formula-grid { grid-template-columns: 1fr; }
+      .table-shell { border-radius: 0.75rem; }
+      table { min-width: 30rem; }
+      .file-table { min-width: 27rem; }
+      .tip { grid-template-columns: 1.7rem minmax(0, 1fr); padding: 0.85rem; }
+      .tip-number { width: 1.7rem; height: 1.7rem; font-size: 0.64rem; }
+      .page-footer { padding: 0.9rem var(--gutter); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      * { transition: none !important; }
+    }
+
+    @media print {
+      @page { margin: 14mm; }
+      body { background: #fff; font-size: 11pt; }
+      .page { width: 100%; margin: 0; border-radius: 0; box-shadow: none; }
+      .hero { padding: 18mm 14mm; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .anchors, .skip-link { display: none; }
+      .content { padding: 0; }
+      .section { break-inside: avoid; padding: 1.2rem 0; }
+      .table-shell { overflow: visible; }
+      table, .file-table { min-width: 0; }
+      thead { display: table-header-group; }
+      tr, .tip, .formula-card, .pick { break-inside: avoid; }
+      a { color: inherit; text-decoration: none; }
+      .page-footer { padding: 0.8rem 0 0; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+
+  <div class="page">
+    <header class="hero">
+      <div class="hero-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">M</span>
+          <span class="brand-name">MfsFlow <span class="brand-sub">/ Expression Matrix</span></span>
+        </div>
+
+        <p class="eyebrow">Delivery Note</p>
+        <h1>单细胞表达矩阵<br>交付说明</h1>
+        <p class="lead">本次交付按物种和计数口径分为 8 个目录，覆盖外显子、外显子 + 内含子，以及 read、UMI 四种组合。</p>
+
+        <div class="meta" aria-label="交付概要">
+          <span>8 个交付目录</span>
+          <span>TSV · 制表符分隔</span>
+          <span>人源 · 小鼠</span>
+        </div>
+
+        <div class="picks">
+          <article class="pick">
+            <span class="pick-number">01 · 推荐</span>
+            <h2>单细胞分析</h2>
+            <p>优先使用对应物种 <code>*_inex_umi</code> 目录下的 <code>count.tsv</code>。</p>
+          </article>
+          <article class="pick">
+            <span class="pick-number">02 · 推荐</span>
+            <h2>常规 FPKM / TPM</h2>
+            <p>使用对应物种 <code>*_exon_read</code> 目录下的结果。</p>
+          </article>
+        </div>
+      </div>
+    </header>
+
+    <nav class="anchors" aria-label="页面导航">
+      <a href="#directories">交付目录</a>
+      <a href="#files">文件说明</a>
+      <a href="#usage">使用建议</a>
+      <a href="#methods">计算口径</a>
+    </nav>
+
+    <main id="main" class="content">
+      <section id="directories" class="section" aria-labelledby="directories-heading">
+        <div class="section-head">
+          <span class="section-number" aria-hidden="true">01</span>
+          <div>
+            <h2 id="directories-heading">交付目录</h2>
+            <p>按物种和计数口径查找对应的 <code>count.tsv</code>。</p>
+          </div>
+        </div>
+
+        <div class="table-shell" role="region" aria-labelledby="directories-heading" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">人源目录</th>
+                <th scope="col">小鼠目录</th>
+                <th scope="col"><code>count.tsv</code> 的含义</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code class="dir-code">human_exon_read</code></td>
+                <td><code class="dir-code">mouse_exon_read</code></td>
+                <td>外显子片段计数</td>
+              </tr>
+              <tr>
+                <td><code class="dir-code">human_exon_umi</code></td>
+                <td><code class="dir-code">mouse_exon_umi</code></td>
+                <td>外显子去重 UMI 计数</td>
+              </tr>
+              <tr>
+                <td><code class="dir-code">human_inex_read</code></td>
+                <td><code class="dir-code">mouse_inex_read</code></td>
+                <td>外显子与内含子片段合计</td>
+              </tr>
+              <tr>
+                <td><code class="dir-code">human_inex_umi</code></td>
+                <td><code class="dir-code">mouse_inex_umi</code></td>
+                <td>外显子与内含子信号合并后的去重 UMI 计数</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>双端数据中，<code>*_read</code> 矩阵将符合计数条件的一对 reads 计为一个片段。</p>
+      </section>
+
+      <section id="files" class="section" aria-labelledby="files-heading">
+        <div class="section-head">
+          <span class="section-number" aria-hidden="true">02</span>
+          <div>
+            <h2 id="files-heading">文件说明</h2>
+            <p>每个目录包含同一套基因 × 细胞表格，数值口径不同。</p>
+          </div>
+        </div>
+
+        <div class="table-shell" role="region" aria-labelledby="files-heading" tabindex="0">
+          <table class="file-table">
+            <thead>
+              <tr><th scope="col">文件</th><th scope="col">数值含义</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>count.tsv</code></th>
+                <td>原始整数计数，具体含义以所在目录为准。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>fpkm.tsv</code></th>
+                <td>在同目录 <code>count.tsv</code> 的基础上，按基因长度和矩阵列总计数归一化。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>tpm.tsv</code></th>
+                <td>在同目录 <code>count.tsv</code> 的基础上，先按基因长度归一化，再将每个非零列的合计缩放至一百万。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>全部文件以制表符分隔。每行对应一个基因，前两列为 <code>gene_id</code>（基因编号）和 <code>gene_name</code>（基因名称），其余每列对应一个细胞 barcode。</p>
+      </section>
+
+      <section id="usage" class="section" aria-labelledby="usage-heading">
+        <div class="section-head">
+          <span class="section-number" aria-hidden="true">03</span>
+          <div>
+            <h2 id="usage-heading">使用建议</h2>
+            <p>先按分析目的选矩阵，再决定是否需要归一化表。</p>
+          </div>
+        </div>
+
+        <ol class="tips">
+          <li class="tip">
+            <span class="tip-number" aria-hidden="true">1</span>
+            <p><strong>聚类、细胞类型注释或差异表达</strong>优先使用 <code>*_inex_umi/count.tsv</code>。如果需要限定为外显子信号，可使用 <code>*_exon_umi/count.tsv</code>。</p>
+          </li>
+          <li class="tip">
+            <span class="tip-number" aria-hidden="true">2</span>
+            <p><strong>查看常规基因层面的 FPKM 或 TPM</strong>使用 <code>*_exon_read/fpkm.tsv</code> 或 <code>*_exon_read/tpm.tsv</code>，可用同目录的 <code>count.tsv</code> 核对。</p>
+          </li>
+          <li class="tip">
+            <span class="tip-number" aria-hidden="true">3</span>
+            <p><strong><code>*_umi</code> 目录的归一化表</strong>使用去重 UMI 计数作为输入，应按长度归一化的 UMI 值解读。<strong><code>*_inex_read</code> 目录的归一化表</strong>计入内含子片段，长度仍取外显子长度，适合作为补充结果。</p>
+          </li>
+        </ol>
+
+        <p class="callout"><strong>口径提醒：</strong><code>*_inex_read</code> 的 FPKM/TPM 使用外显子长度归一化，但计数包含内含子片段，因此只建议作为补充结果，不建议与常规 FPKM/TPM 直接横向比较。</p>
+      </section>
+
+      <section id="methods" class="section" aria-labelledby="method-heading">
+        <div class="section-head">
+          <span class="section-number" aria-hidden="true">04</span>
+          <div>
+            <h2 id="method-heading">FPKM 和 TPM 的计算口径</h2>
+            <p>基因长度来自参考 GTF 的 exon union，分母按细胞独立计算。</p>
+          </div>
+        </div>
+
+        <p>基因长度取自分析所用的参考 GTF。同一个基因的各转录本外显子合并后，重叠的碱基只计一次，长度以 kb 为单位。分母来自用于生成该表的计数矩阵，按细胞独立计算。</p>
+
+        <div class="formula-grid">
+          <div class="formula-card">
+            <span class="formula-label">FPKM</span>
+            <div class="formula">该基因的计数 <span class="op">÷</span> 基因长度（kb）<br><span class="op">÷</span> 该细胞在 <code>count.tsv</code> 中的总计数 <span class="op">×</span> 1,000,000</div>
+          </div>
+          <div class="formula-card">
+            <span class="formula-label">TPM</span>
+            <div class="formula">该基因的每 kb 计数<br><span class="op">÷</span> 该细胞所有基因的每 kb 计数之和 <span class="op">×</span> 1,000,000</div>
+          </div>
+        </div>
+
+        <p class="note">有计数的细胞，TPM 列合计约为 1,000,000，文件数值舍入可能带来少量误差。全零细胞列在归一化后仍为零。</p>
+      </section>
+    </main>
+
+    <footer class="page-footer">
+      <span><strong>MfsFlow</strong> · 单细胞表达矩阵交付说明</span>
+      <span>文件内容以交付目录中的实际数据为准</span>
+    </footer>
+  </div>
+</body>
+</html>

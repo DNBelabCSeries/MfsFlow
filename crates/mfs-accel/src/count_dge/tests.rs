@@ -320,3 +320,101 @@ fn test_count_dge_multi_overlap_counts_first_gene() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_count_dge_ignores_empty_ur_for_umi_counts() {
+    let dir = temp_dir("empty_ur");
+    let umi_bam = dir.join("umi.Aligned.out.bam");
+    let exon_saf = dir.join("exon.saf");
+    let gtf = dir.join("genes.gtf");
+    let spec_path = dir.join("spec.json");
+
+    fs::write(
+        &gtf,
+        "chr1\tT\texon\t1\t100\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\"; gene_name \"GeneOne\";\n",
+    )
+    .unwrap();
+    fs::write(
+        &exon_saf,
+        "GeneID\tChr\tStart\tEnd\tStrand\nG1\tchr1\t1\t100\t+\n",
+    )
+    .unwrap();
+
+    let mut header = Header::new();
+    header.push_record(
+        HeaderRecord::new(b"SQ")
+            .push_tag(b"SN", "chr1")
+            .push_tag(b"LN", 1000),
+    );
+    {
+        let mut writer =
+            Writer::from_path(&umi_bam, &header, rust_htslib::bam::Format::Bam).unwrap();
+        let mut r1 = Record::new();
+        r1.set(
+            b"p_empty_ur",
+            Some(&CigarString(vec![Cigar::Match(20)])),
+            b"ACGTACGTACGTACGTACGT",
+            &[30; 20],
+        );
+        r1.set_tid(0);
+        r1.set_pos(10);
+        r1.set_flags(99);
+        r1.push_aux(b"CB", Aux::String("A1")).unwrap();
+        r1.push_aux(b"UR", Aux::String("")).unwrap();
+        writer.write(&r1).unwrap();
+
+        let mut r2 = Record::new();
+        r2.set(
+            b"p_empty_ur",
+            Some(&CigarString(vec![Cigar::Match(20)])),
+            b"ACGTACGTACGTACGTACGT",
+            &[30; 20],
+        );
+        r2.set_tid(0);
+        r2.set_pos(40);
+        r2.set_flags(147);
+        r2.push_aux(b"CB", Aux::String("A1")).unwrap();
+        r2.push_aux(b"UR", Aux::String("")).unwrap();
+        writer.write(&r2).unwrap();
+    }
+
+    let spec = serde_json::json!({
+        "inputs": [{"bam": umi_bam, "source_label": "UMI", "strand_mode": 1, "coverage_sample_fraction": 1.0}],
+        "exon_saf": exon_saf,
+        "intron_saf": null,
+        "gtf": gtf,
+        "out_dir": dir,
+        "project": "proj",
+        "barcodes": ["A1"],
+        "genes": [["G1", "GeneOne"]],
+        "ham_dist": 1,
+        "count_introns": false,
+        "collect_global_umis": true,
+        "collect_coverage": false,
+        "coverage_sample_seed": 42,
+        "coverage_target_reads": 100,
+        "read_count_unit": "read_pairs",
+        "read_layout": "PE",
+        "out_bam": null,
+        "sort_out_bam": false,
+        "threads": 1
+    });
+    fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+
+    run(CountDgeArgs { spec: spec_path }).unwrap();
+
+    let cms: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("stats/proj.cell_matrix_stats.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cms["read"]["exon"]["A1"]["umis"], 1);
+    assert!(cms["umi"]["exon"].get("A1").is_none());
+
+    let sat: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("stats/proj.saturation_dist.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sat, serde_json::json!({}));
+
+    let _ = fs::remove_dir_all(&dir);
+}

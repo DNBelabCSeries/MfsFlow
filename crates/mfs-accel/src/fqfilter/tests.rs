@@ -214,4 +214,23 @@ fn test_fqfilter_stream_parallel_shards_matches_serial() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_hamming_within_rejects_short_truncated_reads() {
+    assert!(!crate::fqfilter::filter::hamming_within(
+        b"A",
+        b"ATTGCGCAATG",
+        1
+    ));
+    assert!(!crate::fqfilter::filter::hamming_within(
+        b"",
+        b"ATTGCGCAATG",
+        1
+    ));
+    assert!(crate::fqfilter::filter::hamming_within(
+        b"ATTGCGCAATC",
+        b"ATTGCGCAATG",
+        1
+    ));
+}
+
 mod barcode_parity;

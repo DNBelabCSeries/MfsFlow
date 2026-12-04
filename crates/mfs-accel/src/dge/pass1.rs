@@ -78,8 +78,9 @@ pub(super) fn count_indexed_bam(
                         };
 
                         if spec.collect_global_umis {
-                            let umi_key =
-                                aux_str(&record, b"UR").map(|s| UmiKey::from_bytes(s.as_bytes()));
+                            let umi_key = aux_str(&record, b"UR")
+                                .filter(|s| !s.is_empty())
+                                .map(|s| UmiKey::from_bytes(s.as_bytes()));
                             if let Some(ref u) = umi_key {
                                 *local
                                     .global_umis
@@ -151,7 +152,8 @@ pub(super) fn count_indexed_bam(
                                 .entry(gene_idx)
                                 .or_insert(0) += 1;
 
-                            if let Some(umi_str) = aux_str(&record, b"UR") {
+                            if let Some(umi_str) = aux_str(&record, b"UR").filter(|s| !s.is_empty())
+                            {
                                 let u = UmiKey::from_bytes(umi_str.as_bytes());
                                 let umi_target = if is_intron {
                                     &mut local.umi_intron

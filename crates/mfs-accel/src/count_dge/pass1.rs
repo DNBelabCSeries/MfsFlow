@@ -161,7 +161,9 @@ pub(super) fn run_input_pass1(
             return Ok(());
         };
 
-        let umi_key = aux_str(rep, b"UR").map(|s| UmiKey::from_bytes(s.as_bytes()));
+        let umi_key = aux_str(rep, b"UR")
+            .filter(|s| !s.is_empty())
+            .map(|s| UmiKey::from_bytes(s.as_bytes()));
         if spec.collect_global_umis {
             if let Some(ref u) = umi_key {
                 *state

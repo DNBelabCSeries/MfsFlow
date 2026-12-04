@@ -286,7 +286,7 @@ class Pass1Counts:
         if barcode not in self.barcode_set:
             return
         try:
-            umi = read.get_tag("UR")
+            umi = read.get_tag("UR") or None
         except KeyError:
             umi = None
         if self.collect_global_umis and umi is not None:

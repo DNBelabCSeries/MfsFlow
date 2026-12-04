@@ -7,7 +7,7 @@ use super::{
 
 pub(super) fn hamming_within(s1: &[u8], s2: &[u8], limit: usize) -> bool {
     if s1.len() != s2.len() {
-        return s1.len() <= limit;
+        return false;
     }
     let mut dist = 0usize;
     for (&a, &b) in s1.iter().zip(s2.iter()) {

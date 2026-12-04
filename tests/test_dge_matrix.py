@@ -129,6 +129,31 @@ class DgeMatrixTests(unittest.TestCase):
             self.assertEqual(seen_specs[0]["threads"], 3)
             self.assertFalse(any(name.endswith(".json") for name in os.listdir(tmpdir)))
 
+    def test_pass1_counts_ignores_empty_ur_tag(self):
+        from mfsflow.scripts.dge_analysis import Pass1Counts
+
+        class FakeRead:
+            is_secondary = False
+            is_supplementary = False
+            is_paired = True
+            is_read1 = True
+            is_unmapped = False
+
+            def __init__(self, tags):
+                self._tags = tags
+
+            def get_tag(self, name):
+                if name not in self._tags:
+                    raise KeyError(name)
+                return self._tags[name]
+
+        counts = Pass1Counts({"A1"}, {"G1"}, count_introns=False, collect_global_umis=True)
+        counts.add(FakeRead({"CB": "A1", "GX": "G1", "RE": "E", "UR": ""}))
+        read_counts, umi_counts, global_umis = counts.result()
+        self.assertEqual(read_counts["exon"]["A1"]["G1"], 1)
+        self.assertEqual(umi_counts["exon"], {})
+        self.assertEqual(global_umis, {})
+
 
 if __name__ == "__main__":
     unittest.main()
