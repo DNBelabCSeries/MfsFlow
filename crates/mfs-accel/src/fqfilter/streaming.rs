@@ -8,64 +8,43 @@ use rust_htslib::bam::header::HeaderRecord;
 use rust_htslib::bam::Header;
 use rustc_hash::FxHashMap;
 
+use super::bam_output::bgzf_workers_per_file;
 use super::{
-    fixed_barcode_corrector, open_fastq_reader, process_batch, read_mate_group_records,
-    write_prepared_batch, BamOutput, BamWriteScratch, FastqRecord, FqfilterStreamArgs,
-    FqfilterStreamSpec, PreparedBamPair, Q30Counters,
+    fixed_barcode_corrector, process_mate_chunk_slice, stream_group_chunks, write_flat_batch,
+    BamOutput, BamWriteScratch, FlatBamBatch, FqfilterStreamArgs, FqfilterStreamSpec,
+    MateGroupChunk, Q30Counters, DEFAULT_CHUNK_RECORDS,
 };
 
-const STREAM_SUB_BATCH_SIZE: usize = 4096;
-type StreamBatch = Vec<(Vec<FastqRecord>, Option<String>)>;
+const STREAM_SUB_SLICE_SIZE: usize = 2048;
 
-fn read_stream_batches(
+fn read_all_groups(
     spec: &FqfilterStreamSpec,
-    batch_cap: usize,
-    mut send: impl FnMut(StreamBatch) -> Result<bool>,
+    parallel_mates: bool,
+    mut on_chunk: impl FnMut(MateGroupChunk) -> Result<bool>,
 ) -> Result<()> {
-    let mut total = 0;
-    let mut plus_buf = Vec::with_capacity(256);
-    let mut batch = Vec::with_capacity(batch_cap);
-
-    'groups: for group in &spec.groups {
+    let mut total = 0usize;
+    // Only the active lane needs reader threads. Its mates can decode in
+    // parallel without changing which batches reach the BAM shards first.
+    for group in &spec.groups {
         if spec.read_limit > 0 && total >= spec.read_limit {
             break;
         }
-        if group.files.is_empty() {
-            continue;
+        let remaining = (spec.read_limit > 0).then(|| spec.read_limit - total);
+        let mut keep_reading = true;
+        total += stream_group_chunks(
+            &group.files,
+            group.fixed_bc.as_deref(),
+            DEFAULT_CHUNK_RECORDS,
+            parallel_mates,
+            remaining,
+            |chunk| {
+                keep_reading = on_chunk(chunk)?;
+                Ok(keep_reading)
+            },
+        )?;
+        if !keep_reading {
+            break;
         }
-        let mut readers = group
-            .files
-            .iter()
-            .map(|path| open_fastq_reader(path))
-            .collect::<Result<Vec<_>>>()?;
-        let labels: Vec<_> = group
-            .files
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect();
-        let mut record_number = 0;
-        loop {
-            if spec.read_limit > 0 && total >= spec.read_limit {
-                break 'groups;
-            }
-            record_number += 1;
-            let Some(records) =
-                read_mate_group_records(&mut readers, &labels, record_number, &mut plus_buf)?
-            else {
-                break;
-            };
-            total += 1;
-            batch.push((records, group.fixed_bc.clone()));
-            if batch.len() == batch_cap {
-                let full = std::mem::replace(&mut batch, Vec::with_capacity(batch_cap));
-                if !send(full)? {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    if !batch.is_empty() {
-        send(batch)?;
     }
     Ok(())
 }
@@ -108,23 +87,35 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
     );
 
     let threads = spec.threads.max(1);
-    // The caller coordinates batches. When there is room, reserve another
-    // thread for reading and a fixed number for writing, regardless of how
-    // many BAM shards are requested. Writers compress BGZF on their own thread.
-    let writer_workers = if threads >= 4 {
-        (threads / 4).min(spec.out_bams.len())
+    let max_mates = spec
+        .groups
+        .iter()
+        .map(|g| g.files.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let parallel_mates = max_mates > 1 && threads.saturating_sub(2) >= max_mates;
+    let mate_workers = if parallel_mates { max_mates } else { 0 };
+    let reader_threads = usize::from(threads > 1) + mate_workers;
+    let rem = threads - reader_threads - 1;
+    let compute_workers = if rem >= 2 {
+        (rem / 4).clamp(1, DEFAULT_CHUNK_RECORDS.div_ceil(STREAM_SUB_SLICE_SIZE))
     } else {
         0
     };
-    let reader_workers = usize::from(writer_workers > 0);
-    let compute_workers = threads - 1 - reader_workers - writer_workers;
+    let writer_budget = rem - compute_workers;
+    let writer_workers = writer_budget.min(spec.out_bams.len());
+    let split = spec.fixed_barcode_split.as_ref();
+    let bam_file_count = spec.out_bams.len() * (1 + usize::from(split.is_some()));
+    let extra_bgzf_threads = bgzf_workers_per_file(writer_budget - writer_workers, bam_file_count);
     eprintln!(
-        "fqfilter-stream: {threads} thread budget, {reader_workers} dedicated reader(s), \
-         {compute_workers} compute worker(s), {writer_workers} dedicated writer(s), {} BAM shard(s)",
+        "fqfilter-stream: {threads} thread budget, {reader_threads} reader(s) \
+         (groups=1, parallel_mates={parallel_mates}), \
+         {compute_workers} compute worker(s), {writer_workers} writer(s) \
+         ({extra_bgzf_threads} BGZF compression worker(s) per BAM), {} BAM shard(s)",
         spec.out_bams.len()
     );
 
-    let split = spec.fixed_barcode_split.as_ref();
     let corrector = fixed_barcode_corrector(
         args.split_fixed_barcodes,
         split,
@@ -141,7 +132,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
                 split.map(|split| split.out_internal_bams[index].as_path()),
                 &header,
                 corrector.as_ref(),
-                0,
+                extra_bgzf_threads,
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -156,15 +147,20 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
 
     let mut bc_stats: FxHashMap<Vec<u8>, u64> = FxHashMap::default();
     let mut q30_counters = Q30Counters::default();
-    let mut shard_idx = 0;
+    let mut shard_idx = 0usize;
     let shard_count = writers.len();
-    let batch_cap = STREAM_SUB_BATCH_SIZE * compute_workers.max(1);
-    let mut consume = |batch: StreamBatch,
-                       write: &mut dyn FnMut(usize, Vec<PreparedBamPair>) -> Result<()>|
+    let mut consume_chunk = |chunk: MateGroupChunk,
+                             write: &mut dyn FnMut(usize, FlatBamBatch) -> Result<()>|
      -> Result<()> {
-        let prepare = |sub: &[_]| {
-            process_batch(
-                sub,
+        let len = chunk.len();
+        if len == 0 {
+            return Ok(());
+        }
+        let process_slice = |start: usize| {
+            let end = (start + STREAM_SUB_SLICE_SIZE).min(len);
+            process_mate_chunk_slice(
+                &chunk,
+                start..end,
                 &spec.base_definitions,
                 &spec.patterns,
                 spec.bc_filter,
@@ -172,16 +168,17 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
             )
         };
         let outputs = if let Some(pool) = &pool {
+            let starts: Vec<usize> = (0..len).step_by(STREAM_SUB_SLICE_SIZE).collect();
             pool.install(|| {
-                batch
-                    .par_chunks(STREAM_SUB_BATCH_SIZE)
-                    .map(prepare)
+                starts
+                    .into_par_iter()
+                    .map(process_slice)
                     .collect::<Result<Vec<_>>>()
             })?
         } else {
-            batch
-                .chunks(STREAM_SUB_BATCH_SIZE)
-                .map(prepare)
+            (0..len)
+                .step_by(STREAM_SUB_SLICE_SIZE)
+                .map(process_slice)
                 .collect::<Result<Vec<_>>>()?
         };
         for out in outputs {
@@ -189,8 +186,8 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
                 *bc_stats.entry(bc).or_insert(0) += cnt;
             }
             q30_counters.merge(&out.q30_counters);
-            if !out.records.is_empty() {
-                write(shard_idx % shard_count, out.records)?;
+            if !out.batch.is_empty() {
+                write(shard_idx % shard_count, out.batch)?;
                 shard_idx += 1;
             }
         }
@@ -199,12 +196,47 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
 
     if writer_workers == 0 {
         let mut scratch = BamWriteScratch::default();
-        read_stream_batches(&spec, batch_cap, |batch| {
-            consume(batch, &mut |shard, records| {
-                write_prepared_batch(&mut writers[shard], &mut scratch, records)
+        if reader_threads == 0 {
+            read_all_groups(&spec, false, |chunk| {
+                consume_chunk(chunk, &mut |shard, batch| {
+                    write_flat_batch(&mut writers[shard], &mut scratch, &batch)
+                })?;
+                Ok(true)
             })?;
-            Ok(true)
-        })?;
+        } else {
+            std::thread::scope(|scope| -> Result<()> {
+                let (reader_tx, reader_rx) = mpsc::sync_channel::<Result<MateGroupChunk>>(4);
+                let spec_ref = &spec;
+                let reader = scope.spawn(move || {
+                    if let Err(err) = read_all_groups(spec_ref, parallel_mates, |chunk| {
+                        Ok(reader_tx.send(Ok(chunk)).is_ok())
+                    }) {
+                        let _ = reader_tx.send(Err(err));
+                    }
+                });
+                let mut process_res = Ok(());
+                for item in reader_rx {
+                    match item {
+                        Ok(chunk) => {
+                            if let Err(err) = consume_chunk(chunk, &mut |shard, batch| {
+                                write_flat_batch(&mut writers[shard], &mut scratch, &batch)
+                            }) {
+                                process_res = Err(err);
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            process_res = Err(err);
+                            break;
+                        }
+                    }
+                }
+                let read_res = reader
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("fqfilter-stream reader panicked"));
+                process_res.and(read_res)
+            })?;
+        }
         drop(writers);
     } else {
         std::thread::scope(|scope| -> Result<()> {
@@ -216,35 +248,51 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
             let mut shard_txs = Vec::with_capacity(writer_workers);
             let mut writer_handles = Vec::with_capacity(writer_workers);
             for mut group in writer_groups {
-                let (tx, rx) = mpsc::sync_channel::<(usize, Vec<PreparedBamPair>)>(2);
+                let (tx, rx) = mpsc::sync_channel::<(usize, FlatBamBatch)>(4);
                 shard_txs.push(tx);
                 writer_handles.push(scope.spawn(move || -> Result<()> {
                     let mut scratch = BamWriteScratch::default();
-                    for (local_shard, records) in rx {
-                        write_prepared_batch(&mut group[local_shard], &mut scratch, records)?;
+                    for (local_shard, batch) in rx {
+                        write_flat_batch(&mut group[local_shard], &mut scratch, &batch)?;
                     }
                     Ok(())
                 }));
             }
 
-            let (reader_tx, reader_rx) = mpsc::sync_channel(2);
-            let spec = &spec;
+            let (reader_tx, reader_rx) = mpsc::sync_channel::<Result<MateGroupChunk>>(4);
+            let spec_ref = &spec;
             let reader = scope.spawn(move || {
-                read_stream_batches(spec, batch_cap, |batch| Ok(reader_tx.send(batch).is_ok()))
+                if let Err(err) = read_all_groups(spec_ref, parallel_mates, |chunk| {
+                    Ok(reader_tx.send(Ok(chunk)).is_ok())
+                }) {
+                    let _ = reader_tx.send(Err(err));
+                }
             });
-            let processing = reader_rx.into_iter().try_for_each(|batch| {
-                consume(batch, &mut |shard, records| {
-                    shard_txs[shard % writer_workers]
-                        .send((shard / writer_workers, records))
-                        .map_err(|_| anyhow::anyhow!("fqfilter-stream writer stopped"))
-                })
-            });
+
+            let mut processing = Ok(());
+            for item in reader_rx {
+                match item {
+                    Ok(chunk) => {
+                        if let Err(err) = consume_chunk(chunk, &mut |shard, batch| {
+                            shard_txs[shard % writer_workers]
+                                .send((shard / writer_workers, batch))
+                                .map_err(|_| anyhow::anyhow!("fqfilter-stream writer stopped"))
+                        }) {
+                            processing = Err(err);
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        processing = Err(err);
+                        break;
+                    }
+                }
+            }
             drop(shard_txs);
 
             let read_result = reader
                 .join()
-                .map_err(|_| anyhow::anyhow!("fqfilter-stream reader panicked"))
-                .and_then(|result| result);
+                .map_err(|_| anyhow::anyhow!("fqfilter-stream reader panicked"));
             let mut write_result = Ok(());
             for handle in writer_handles {
                 let result = handle
@@ -253,7 +301,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
                     .and_then(|result| result);
                 write_result = write_result.and(result);
             }
-            write_result.and(read_result).and(processing)
+            processing.and(write_result).and(read_result)
         })?;
     }
 

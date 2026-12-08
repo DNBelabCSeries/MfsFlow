@@ -45,13 +45,12 @@ def _wait_for_filter_slot(processes, log_path):
     return _wait_for_process_slot(processes, log_path, "fqfilter")
 
 
-def _recommended_direct_group_jobs(groups, num_threads):
+def _recommended_direct_group_jobs(groups, num_threads, use_rust=False):
     """Return a CPU-aware batch count for samplesheet FASTQ groups.
 
-    A plain group is dominated by one Python filter process. A compressed PE
-    group additionally starts two pigz readers, so launching one process per
-    CPU would oversubscribe the host. This keeps the direct samplesheet path
-    parallel without the old fixed ``threads // 3`` limit for plain FASTQ.
+    A plain group or Rust fqfilter group is dominated by one process. A
+    compressed PE group under Python fqfilter.py additionally starts two pigz
+    readers, so launching one process per CPU would oversubscribe the host.
     """
     groups = list(groups or [])
     if not groups:
@@ -64,7 +63,7 @@ def _recommended_direct_group_jobs(groups, num_threads):
     )
     is_paired = any(group.get("read2") for group in groups)
     worker_cost = 1
-    if has_gzip:
+    if has_gzip and not use_rust:
         worker_cost += 2 if is_paired else 1
     return max(1, min(len(groups), max(1, int(num_threads) // worker_cost)))
 
@@ -367,8 +366,22 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
     if not fq1_files:
         raise ValueError("No file1 found in YAML configuration.")
 
+    use_rust_filtering = _config_bool(
+        config.get("performance_opts", {}).get("use_rust_filtering"),
+        default=True,
+    )
+    use_rust_streaming = _config_bool(
+        config.get("performance_opts", {}).get("use_rust_streaming_filter"),
+        default=True,
+    )
+    mfs_accel_exec = resolve_mfs_accel(config) if use_rust_filtering else None
+
     fastq_groups = config.get("fastq_groups") or []
-    direct_group_jobs = _recommended_direct_group_jobs(fastq_groups, num_threads)
+    direct_group_jobs = _recommended_direct_group_jobs(
+        fastq_groups,
+        num_threads,
+        use_rust=bool(mfs_accel_exec),
+    )
     direct_samplesheet_groups = (
         config.get("barcode_source") == "samplesheet_barcode"
         # Keep splitting for one-to-five large files; direct mode is intended
@@ -404,16 +417,6 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
 
     log_info(f"Total input estimation: {int(total_lines_est / 4)} reads.")
     log_info(f"Split config: {split_parts} chunk parts, {lines_per_chunk} lines per chunk.")
-
-    use_rust_filtering = _config_bool(
-        config.get("performance_opts", {}).get("use_rust_filtering"),
-        default=True,
-    )
-    use_rust_streaming = _config_bool(
-        config.get("performance_opts", {}).get("use_rust_streaming_filter"),
-        default=True,
-    )
-    mfs_accel_exec = resolve_mfs_accel(config) if use_rust_filtering else None
 
     performance_opts = config.get("performance_opts") or {}
     expect_id_barcode_file = os.path.join(config_dir(out_dir), "expect_id_barcode.tsv")
@@ -475,7 +478,8 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
             f"compressed bytes/batch={','.join(str(value) for value in batch_loads)}; skipping split"
         )
     elif mfs_accel_exec and use_rust_streaming:
-        chunk_suffixes = [f".part_{idx:03d}" for idx in range(1, split_parts + 1)]
+        stream_shards = max(1, min(64, max(1, num_threads)))
+        chunk_suffixes = [f".part_{idx:03d}" for idx in range(1, stream_shards + 1)]
         log_info(
             f"Rust streaming FASTQ mode ({mfs_accel_exec}): skipping split_fastq, "
             f"streaming directly into {len(chunk_suffixes)} BAM shard(s)"

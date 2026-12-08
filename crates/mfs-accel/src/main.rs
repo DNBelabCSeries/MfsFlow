@@ -8,6 +8,9 @@ mod fqfilter;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(name = "mfs-accel", version, about = "MfsFlow Rust accelerator CLI")]
 struct Cli {

@@ -40,6 +40,7 @@ class FilteringSamplesheetTests(unittest.TestCase):
         ]
         self.assertEqual(filtering._recommended_direct_group_jobs(plain, 20), 20)
         self.assertEqual(filtering._recommended_direct_group_jobs(compressed, 20), 6)
+        self.assertEqual(filtering._recommended_direct_group_jobs(compressed, 20, use_rust=True), 20)
 
     def test_completed_chunk_frees_slot_before_slow_first_chunk(self):
         slow = mock.Mock()

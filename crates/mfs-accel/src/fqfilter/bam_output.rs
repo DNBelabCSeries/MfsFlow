@@ -6,7 +6,8 @@ use rust_htslib::bam::{CompressionLevel, Header, Record, Writer};
 
 use crate::correct_bc::{BarcodeCorrector, BarcodeRoute, CorrectionScratch};
 
-use super::{FixedBarcodeSplit, PreparedBamPair, ReadGroupSpec};
+use super::filter::FlatBamBatch;
+use super::{FixedBarcodeSplit, ReadGroupSpec};
 
 pub(super) fn fixed_barcode_corrector(
     enabled: bool,
@@ -36,6 +37,11 @@ pub(super) struct BamOutput<'a> {
     umi: Writer,
     internal: Option<Writer>,
     corrector: Option<&'a BarcodeCorrector>,
+}
+
+pub(super) fn bgzf_workers_per_file(available_threads: usize, file_count: usize) -> usize {
+    // HTSlib starts one I/O thread in addition to each file's compression workers.
+    (available_threads / file_count).saturating_sub(1)
 }
 
 impl<'a> BamOutput<'a> {
@@ -91,24 +97,25 @@ pub(super) struct BarcodeTags<'a> {
 #[derive(Default)]
 pub(super) struct BamWriteScratch {
     rec: Record,
-    phred_qual: Vec<u8>,
     correction: CorrectionScratch,
 }
 
-pub(super) fn write_bam_record(
+#[inline]
+fn span_slice(buf: &[u8], (s, e): (u32, u32)) -> &[u8] {
+    &buf[s as usize..e as usize]
+}
+
+#[inline]
+fn write_bam_record_phred(
     writer: &mut BamOutput<'_>,
     scratch: &mut BamWriteScratch,
     qname: &[u8],
     flag: u16,
     seq: &[u8],
-    qual: &[u8],
+    phred_qual: &[u8],
     tags: &BarcodeTags<'_>,
 ) -> Result<()> {
-    scratch.phred_qual.clear();
-    scratch
-        .phred_qual
-        .extend(qual.iter().map(|&b| b.saturating_sub(33)));
-    scratch.rec.set(qname, None, seq, &scratch.phred_qual);
+    scratch.rec.set(qname, None, seq, phred_qual);
     scratch.rec.set_flags(flag);
     for tag in [b"CR", b"UR", b"CY", b"UY"] {
         let _ = scratch.rec.remove_aux(tag);
@@ -126,35 +133,42 @@ pub(super) fn write_bam_record(
     Ok(())
 }
 
-pub(super) fn write_prepared_batch(
+pub(super) fn write_flat_batch(
     writer: &mut BamOutput<'_>,
     scratch: &mut BamWriteScratch,
-    records: Vec<PreparedBamPair>,
+    batch: &FlatBamBatch,
 ) -> Result<()> {
-    for item in records {
+    let buf = &batch.buf;
+    for item in &batch.items {
+        // FASTQ sequences/qualities are ASCII; from_utf8_lossy borrows when valid UTF-8.
+        let bc_cow = String::from_utf8_lossy(span_slice(buf, item.bc));
+        let umi_cow = String::from_utf8_lossy(span_slice(buf, item.umi));
+        let bc_q_cow = String::from_utf8_lossy(span_slice(buf, item.bc_q));
+        let umi_q_cow = String::from_utf8_lossy(span_slice(buf, item.umi_q));
         let tags = BarcodeTags {
-            bc: &item.bc,
-            umi: &item.umi,
-            bc_q: &item.bc_q,
-            umi_q: &item.umi_q,
+            bc: &bc_cow,
+            umi: &umi_cow,
+            bc_q: &bc_q_cow,
+            umi_q: &umi_q_cow,
         };
-        write_bam_record(
+        let qname = span_slice(buf, item.qname);
+        write_bam_record_phred(
             writer,
             scratch,
-            &item.qname,
+            qname,
             if item.layout_pe { 77 } else { 4 },
-            &item.cdna1,
-            &item.cdna1_q,
+            span_slice(buf, item.cdna1),
+            span_slice(buf, item.cdna1_q),
             &tags,
         )?;
         if item.layout_pe {
-            write_bam_record(
+            write_bam_record_phred(
                 writer,
                 scratch,
-                &item.qname,
+                qname,
                 141,
-                &item.cdna2,
-                &item.cdna2_q,
+                span_slice(buf, item.cdna2),
+                span_slice(buf, item.cdna2_q),
                 &tags,
             )?;
         }

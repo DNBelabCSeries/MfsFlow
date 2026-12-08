@@ -12,12 +12,9 @@ mod streaming;
 #[cfg(test)]
 mod tests;
 
-use bam_output::{
-    fixed_barcode_corrector, write_bam_record, write_prepared_batch, BamOutput, BamWriteScratch,
-    BarcodeTags,
-};
-use filter::{check_qual, extract_seq, hamming_within, process_batch, PreparedBamPair};
-use input::{open_fastq_reader, read_mate_group_records, FastqRecord};
+use bam_output::{fixed_barcode_corrector, write_flat_batch, BamOutput, BamWriteScratch};
+use filter::{process_mate_chunk_slice, FlatBamBatch};
+use input::{stream_group_chunks, MateGroupChunk, DEFAULT_CHUNK_RECORDS};
 pub use serial::run;
 use stats::{add_q30_slot, bc_stats_inc, Q30Counters};
 pub use streaming::run_stream;
