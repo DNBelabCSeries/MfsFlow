@@ -15,7 +15,6 @@ import csv
 import shutil
 import json
 import collections
-import gzip
 import glob
 import hashlib
 import multiprocessing
@@ -27,9 +26,11 @@ from typing import NamedTuple
 
 try:
     from mfsflow.path_layout import expression_dir, stats_dir, load_config
+    from mfsflow.scripts.gtf import open_gtf, parse_gtf_attr
     from mfsflow.scripts.read_utils import is_pair_representative
 except ImportError:
     from path_layout import expression_dir, stats_dir, load_config
+    from gtf import open_gtf, parse_gtf_attr
     from read_utils import is_pair_representative
 
 # Constants
@@ -200,8 +201,7 @@ def load_gene_models(gtf_file):
         print("Warning: GTF file not found. Coverage stats will be skipped.")
         return {}
 
-    opener = gzip.open if str(gtf_file).endswith(".gz") else open
-    with opener(gtf_file, 'rt') as f:
+    with open_gtf(gtf_file) as f:
         for line in f:
             if line.startswith('#'): continue
             parts = line.strip().split('\t')
@@ -264,15 +264,7 @@ _GENEBODY_BIN_SIZE = GENEBODY_BIN_SIZE
 
 @lru_cache(maxsize=LRU_CACHE_SIZE)
 def _parse_transcript_id(attributes):
-    result = None
-    if 'transcript_id "' in attributes:
-        result = attributes.split('transcript_id "')[1].split('"')[0]
-    elif 'transcript_id' in attributes:
-        try:
-            result = attributes.split('transcript_id')[1].strip().split(';')[0].strip().strip('"')
-        except Exception:
-            result = None
-    return result
+    return parse_gtf_attr(attributes, "transcript_id")
 
 
 def _merge_half_open_intervals(intervals):
@@ -312,23 +304,12 @@ def _build_bin_bounds(length):
 
 @lru_cache(maxsize=LRU_CACHE_SIZE)
 def _parse_gene_id(attributes):
-    result = None
-    if 'gene_id "' in attributes:
-        result = attributes.split('gene_id "')[1].split('"')[0]
-    elif 'gene_id' in attributes:
-        try:
-            result = attributes.split('gene_id')[1].strip().split(';')[0].strip().strip('"')
-        except Exception:
-            result = None
-    return result
+    return parse_gtf_attr(attributes, "gene_id")
 
 
 @lru_cache(maxsize=LRU_CACHE_SIZE)
 def _parse_gene_name(attributes, gene_id):
-    result = gene_id
-    if 'gene_name "' in attributes:
-        result = attributes.split('gene_name "')[1].split('"')[0]
-    return result
+    return parse_gtf_attr(attributes, "gene_name") or gene_id
 
 
 def _merge_intervals(intervals):
@@ -452,7 +433,7 @@ def parse_gtf_and_create_saf(gtf_file, out_prefix, valid_chroms=None, exon_exten
     genes = {}
     gene_id_to_name = {}
 
-    with open(gtf_file, 'r') as f:
+    with open_gtf(gtf_file) as f:
         for line in f:
             if line.startswith('#'): continue
             parts = line.strip().split('\t')
@@ -1221,6 +1202,30 @@ def _samtools_postprocess_pipe(cmd_in, out_bam, threads):
             os.unlink(temporary)
 
 
+def _choose_assignment_from_xt(xt_values):
+    exon_gene = None
+    intron_gene = None
+    for xt_val in xt_values:
+        if not xt_val:
+            continue
+        for raw_token in str(xt_val).split(","):
+            token = raw_token.strip()
+            if not token:
+                continue
+            if "__INTRON__" in token:
+                if intron_gene is None:
+                    prefix = token.split("__INTRON__", 1)[0]
+                    if prefix:
+                        intron_gene = prefix
+            elif exon_gene is None:
+                exon_gene = token
+    if exon_gene:
+        return exon_gene, "E", "Exon"
+    if intron_gene:
+        return intron_gene, "N", "Intron"
+    return None, None, None
+
+
 def process_bam_and_calculate_stats(
     input_bam,
     out_bam,
@@ -1309,23 +1314,6 @@ def process_bam_and_calculate_stats(
             cov_arr[i] += value
         return True
 
-    def choose_assignment_from_xt(xt_values):
-        exon_gene = None
-        intron_gene = None
-        for xt_val in xt_values:
-            if not xt_val:
-                continue
-            if "__INTRON__" in xt_val:
-                if intron_gene is None:
-                    intron_gene = xt_val.split("__INTRON__")[0]
-            elif exon_gene is None:
-                exon_gene = xt_val
-        if exon_gene:
-            return exon_gene, "E", "Exon"
-        if intron_gene:
-            return intron_gene, "N", "Intron"
-        return None, None, None
-
     # Try pysam
     try:
         import pysam
@@ -1368,7 +1356,7 @@ def process_bam_and_calculate_stats(
                         else:
                             xt_values = (xt_val,)
 
-                    gene_id, re_tag, assigned_category = choose_assignment_from_xt(xt_values)
+                    gene_id, re_tag, assigned_category = _choose_assignment_from_xt(xt_values)
                     try:
                         cb_val = read.get_tag("CB")
                     except KeyError:
@@ -1486,7 +1474,7 @@ def process_bam_and_calculate_stats(
 
             fields = line.rstrip().split('\t')
             xt_values = [field[5:] for field in fields[11:] if field.startswith('XT:Z:')]
-            gene_id, re_tag, assigned_category = choose_assignment_from_xt(xt_values)
+            gene_id, re_tag, assigned_category = _choose_assignment_from_xt(xt_values)
 
             if gene_id:
                 final_line = line.rstrip() + f"\tGX:Z:{gene_id}\tRE:Z:{re_tag}"

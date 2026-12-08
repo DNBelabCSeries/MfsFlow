@@ -962,6 +962,31 @@ class MappingAndCountingLogicTests(unittest.TestCase):
                         cfg, umi_bam, None, tmpdir, "proj", "samtools", 8
                     )
 
+    def test_choose_assignment_from_xt_and_gtf_attr_boundaries(self):
+        from mfsflow.scripts.run_featurecounts import (
+            _choose_assignment_from_xt,
+            _parse_gene_id,
+            _parse_gene_name,
+        )
+
+        self.assertEqual(_choose_assignment_from_xt(["G1,G2"]), ("G1", "E", "Exon"))
+        self.assertEqual(
+            _choose_assignment_from_xt(["G1__INTRON__1,G2__INTRON__2"]),
+            ("G1", "N", "Intron"),
+        )
+        self.assertEqual(
+            _choose_assignment_from_xt(["G1__INTRON__1,G2"]),
+            ("G2", "E", "Exon"),
+        )
+
+        attrs = 'ref_gene_id "WRONG_ID"; gene_id "REAL_ID"; ref_gene_name "WRONG_NAME"; gene_name_source "havana";'
+        self.assertEqual(_parse_gene_id(attrs), "REAL_ID")
+        self.assertEqual(_parse_gene_name(attrs, "REAL_ID"), "REAL_ID")
+        self.assertEqual(
+            _parse_gene_name('gene_id "G2"; ref_gene_name "WRONG2"; gene_name "REAL_NAME";', "G2"),
+            "REAL_NAME",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

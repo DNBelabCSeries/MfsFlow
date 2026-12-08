@@ -23,13 +23,16 @@ FINAL_BAM = "sample.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam"
 
 @unittest.skipUnless(ACCEL and FEATURECOUNTS and SAMTOOLS, "requires the three CI parity executables")
 class CountDgeParityTests(unittest.TestCase):
-    def inputs(self, directory, swapped=False, supplementary=False):
+    def inputs(self, directory, swapped=False, supplementary=False, multi_overlap=False):
         import pysam
 
         (directory / "config").mkdir(parents=True)
         (directory / "config/expect_id_barcode.tsv").write_text("wellID\tUMI\tInternal\nA1\tAAAA\tCCCC\n")
+        exons = [(1, 100, "G1"), (250, 360, "G1"), (500, 610, "G2")]
+        if multi_overlap:
+            exons.extend([(1000, 1150, "G4"), (1005, 1150, "G3")])
         with (directory / "sample.final_annot.gtf").open("w") as gtf:
-            for start, stop, gene in [(1, 100, "G1"), (250, 360, "G1"), (500, 610, "G2")]:
+            for start, stop, gene in exons:
                 gtf.write(f'chr1\tfixture\texon\t{start}\t{stop}\t.\t+\t.\tgene_id "{gene}"; transcript_id "{gene}";\n')
 
         branches = {
@@ -45,6 +48,8 @@ class CountDgeParityTests(unittest.TestCase):
                 ("internal_shared_gene", 20, 50, None),
             ],
         }
+        if multi_overlap:
+            branches["umi"].append(("multi_overlap", 1020, 1080, "AGTC"))
         for branch, pairs in branches.items():
             chroms = ["chr2", "chr1"] if swapped and branch == "umi" else ["chr1", "chr2"]
             header = {"HD": {"SO": "unsorted", "VN": "1.6"}, "SQ": [{"SN": c, "LN": 2000} for c in chroms]}
@@ -68,8 +73,8 @@ class CountDgeParityTests(unittest.TestCase):
                             record.set_tag("UR", umi)
                         bam.write(record)
 
-    def count(self, directory, fusion, distance, swapped=False, supplementary=False, coverage_target=0):
-        self.inputs(directory, swapped, supplementary)
+    def count(self, directory, fusion, distance, swapped=False, supplementary=False, coverage_target=0, multi_overlap=False):
+        self.inputs(directory, swapped, supplementary, multi_overlap)
         profile_writeback = fusion and (distance == 1 or coverage_target > 0)
         config = {
             "project": "sample", "out_dir": str(directory), "read_layout": "PE",
@@ -77,7 +82,9 @@ class CountDgeParityTests(unittest.TestCase):
             "mfs_accel_exec": ACCEL, "samtools_exec": SAMTOOLS, "featureCounts_exec": FEATURECOUNTS,
             "num_threads": 2,
             "performance_opts": {} if fusion else {"fused_counting_dge": False},
-            "counting_opts": {"Ham_Dist": distance, "gene_body_max_reads": coverage_target},
+            "counting_opts": {
+                "Ham_Dist": distance, "gene_body_max_reads": coverage_target, "multi_overlap": multi_overlap,
+            },
         }
         if fusion and distance == 1:
             config["performance_opts"].update(bam_sort_threads=1, bam_sort_memory_mb=2)
@@ -144,6 +151,26 @@ class CountDgeParityTests(unittest.TestCase):
                 self.assertEqual(left.layers.keys(), right.layers.keys())
                 for name in left.layers:
                     self.assertEqual((left.layers[name] != right.layers[name]).nnz, 0)
+
+    def test_multi_overlap_preserves_xt_and_counts_first_gene_in_both_paths(self):
+        import pysam
+
+        def tags(directory):
+            with pysam.AlignmentFile(directory / FINAL_BAM) as bam:
+                return [
+                    tuple(record.get_tag(tag) for tag in ("XT", "XN", "GX", "RE", "UB"))
+                    for record in bam.fetch(until_eof=True) if record.query_name == "multi_overlap"
+                ]
+
+        with TemporaryDirectory() as tmpdir:
+            legacy = Path(tmpdir) / "legacy"
+            fused = Path(tmpdir) / "fused"
+            self.count(legacy, False, 0, multi_overlap=True)
+            self.count(fused, True, 0, multi_overlap=True)
+            self.assertEqual(self.outputs(legacy), self.outputs(fused))
+            expected = [("G3,G4", 2, "G3", "E", "AGTC")] * 2
+            self.assertEqual(tags(legacy), expected)
+            self.assertEqual(tags(fused), expected)
 
     def test_rejects_differently_ordered_reference_dictionaries(self):
         with TemporaryDirectory() as tmpdir:

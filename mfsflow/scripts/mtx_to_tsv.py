@@ -7,17 +7,16 @@ import errno
 import gzip
 import os
 from pathlib import Path
-import re
 from tempfile import TemporaryDirectory
 
 import numpy as np
 from scipy.io import mmread
 from scipy.sparse import issparse
 
+from mfsflow.scripts.gtf import open_gtf, parse_gtf_attr
 from mfsflow.scripts.run_featurecounts import _merge_intervals
 
 
-GENE_ID = re.compile(r'(?:^|;)\s*gene_id\s+"([^";]+)"')
 OUTPUTS = ("count.tsv", "fpkm.tsv", "tpm.tsv")
 
 
@@ -48,7 +47,7 @@ def _read_labels(path):
 
 def _exon_lengths(gtf, gene_ids):
     intervals = defaultdict(list)
-    with _open_text(gtf) as source:
+    with open_gtf(gtf) as source:
         for line_number, line in enumerate(source, 1):
             if line.startswith("#") or not line.strip():
                 continue
@@ -57,10 +56,9 @@ def _exon_lengths(gtf, gene_ids):
                 raise ValueError(f"{gtf}:{line_number}: expected nine GTF columns")
             if fields[2] != "exon":
                 continue
-            match = GENE_ID.search(fields[8])
-            if not match:
+            gene_id = parse_gtf_attr(fields[8], "gene_id")
+            if not gene_id:
                 raise ValueError(f"{gtf}:{line_number}: exon is missing gene_id")
-            gene_id = match[1]
             if gene_id not in gene_ids:
                 continue
             try:

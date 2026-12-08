@@ -54,18 +54,42 @@ pub(crate) fn set_string_tag(record: &mut Record, tag: &[u8; 2], value: &str) ->
     Ok(())
 }
 
+fn inspect_xt_value(
+    xt_val: &str,
+    intron_gene: &mut Option<String>,
+) -> Option<(Option<String>, Option<&'static str>, Option<&'static str>)> {
+    for raw_token in xt_val.split(',') {
+        let token = raw_token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((prefix, _)) = token.split_once("__INTRON__") {
+            if intron_gene.is_none() && !prefix.is_empty() {
+                *intron_gene = Some(prefix.to_string());
+            }
+        } else {
+            return Some((Some(token.to_string()), Some("E"), Some("Exon")));
+        }
+    }
+    None
+}
+
 pub(super) fn choose_assignment_from_xt(
     record: &Record,
 ) -> (Option<String>, Option<&'static str>, Option<&'static str>) {
+    let mut intron_gene: Option<String> = None;
+
     match record.aux(b"XT") {
         Err(_) => return (None, None, None),
         Ok(Aux::String(xt_val)) if !xt_val.is_empty() && !xt_val.contains("__INTRON__") => {
-            return (Some(xt_val.to_string()), Some("E"), Some("Exon"));
+            if let Some(found) = inspect_xt_value(xt_val, &mut intron_gene) {
+                return found;
+            }
         }
         _ => {}
     }
 
-    let mut intron_gene: Option<String> = None;
+    intron_gene = None;
     for (tag, aux) in record.aux_iter().flatten() {
         if tag != b"XT" {
             continue;
@@ -74,14 +98,8 @@ pub(super) fn choose_assignment_from_xt(
             if xt_val.is_empty() {
                 continue;
             }
-            if xt_val.contains("__INTRON__") {
-                if intron_gene.is_none() {
-                    if let Some(prefix) = xt_val.split("__INTRON__").next() {
-                        intron_gene = Some(prefix.to_string());
-                    }
-                }
-            } else {
-                return (Some(xt_val.to_string()), Some("E"), Some("Exon"));
+            if let Some(found) = inspect_xt_value(xt_val, &mut intron_gene) {
+                return found;
             }
         }
     }

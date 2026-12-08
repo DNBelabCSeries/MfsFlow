@@ -154,6 +154,26 @@ class DgeMatrixTests(unittest.TestCase):
         self.assertEqual(umi_counts["exon"], {})
         self.assertEqual(global_umis, {})
 
+    def test_load_genes_from_gtf_supports_gz_and_attribute_boundaries(self):
+        from pathlib import Path
+        from mfsflow.scripts.dge_analysis import load_genes_from_gtf
+
+        gtf_content = (
+            'chr1\tT\texon\t1\t100\t.\t+\t.\t'
+            'ref_gene_id "WRONG_ID"; gene_id "REAL_ID"; '
+            'ref_gene_name "WRONG_NAME"; gene_name_source "havana";\n'
+            'chr1\tT\texon\t200\t300\t.\t+\t.\t'
+            'note "text \\"; gene_id FAKE;"; gene_id=G2; ref_gene_name "WRONG2"; gene_name "alpha; beta";\n'
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gz_path = Path(tmpdir) / "genes.gtf.gz"
+            with gzip.open(gz_path, "wt", encoding="utf-8") as handle:
+                handle.write(gtf_content)
+            gene_order, gene_map = load_genes_from_gtf(str(gz_path))
+
+        self.assertEqual(gene_order, ["REAL_ID", "G2"])
+        self.assertEqual(gene_map, {"REAL_ID": "REAL_ID", "G2": "alpha; beta"})
+
 
 if __name__ == "__main__":
     unittest.main()

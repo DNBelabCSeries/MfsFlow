@@ -156,4 +156,66 @@ fn test_load_gtf_data_reads_concatenated_multi_member_gz() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_choose_assignment_from_xt_splits_multi_overlap_lists() {
+    let mut r1 = Record::new();
+    r1.set(
+        b"q_mo_1",
+        Some(&CigarString(vec![Cigar::Match(10)])),
+        b"ACGTACGTAC",
+        &[30; 10],
+    );
+    append_raw_xt_tag(&mut r1, "G1,G2");
+    assert_eq!(
+        choose_assignment_from_xt(&r1),
+        (Some("G1".to_string()), Some("E"), Some("Exon"))
+    );
+
+    let mut r2 = Record::new();
+    r2.set(
+        b"q_mo_2",
+        Some(&CigarString(vec![Cigar::Match(10)])),
+        b"ACGTACGTAC",
+        &[30; 10],
+    );
+    append_raw_xt_tag(&mut r2, "G1__INTRON__1,G2__INTRON__2");
+    assert_eq!(
+        choose_assignment_from_xt(&r2),
+        (Some("G1".to_string()), Some("N"), Some("Intron"))
+    );
+
+    let mut r3 = Record::new();
+    r3.set(
+        b"q_mo_3",
+        Some(&CigarString(vec![Cigar::Match(10)])),
+        b"ACGTACGTAC",
+        &[30; 10],
+    );
+    append_raw_xt_tag(&mut r3, "G1__INTRON__1,G2");
+    assert_eq!(
+        choose_assignment_from_xt(&r3),
+        (Some("G2".to_string()), Some("E"), Some("Exon"))
+    );
+}
+
+#[test]
+fn test_load_gtf_data_respects_attribute_key_boundaries() {
+    let dir = temp_dir("gtf_attr_boundaries");
+    let gtf = dir.join("attrs.gtf");
+    fs::write(
+        &gtf,
+        "chr1\tT\texon\t1\t100\t.\t+\t.\tref_gene_id \"WRONG_ID\"; gene_id \"REAL_ID\"; ref_gene_name \"WRONG_NAME\"; gene_name_source \"havana\";\n\
+         chr1\tT\texon\t200\t300\t.\t+\t.\tnote \"text \\\"; gene_id FAKE;\"; gene_id=G2; ref_gene_name \"WRONG2\"; gene_name \"alpha; beta\";\n",
+    )
+    .unwrap();
+
+    let (gene_map, _models) = load_gtf_data(&gtf, false).unwrap();
+    assert_eq!(gene_map.get("REAL_ID").map(String::as_str), Some("REAL_ID"));
+    assert_eq!(gene_map.get("G2").map(String::as_str), Some("alpha; beta"));
+    assert!(!gene_map.contains_key("FAKE"));
+    assert!(!gene_map.contains_key("WRONG_ID"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 mod bam;

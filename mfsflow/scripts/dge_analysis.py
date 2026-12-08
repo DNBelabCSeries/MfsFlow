@@ -27,6 +27,7 @@ except ImportError:
 
 try:
     from mfsflow.scripts.umi_utils import cluster_umis
+    from mfsflow.scripts.gtf import open_gtf, parse_gtf_attr
     from mfsflow.scripts.h5ad_export import export_h5ad
     from mfsflow.scripts.dge_utils import (
         balance_reference_chunks,
@@ -48,6 +49,7 @@ try:
     from mfsflow.path_layout import barcode_dir, expression_dir, stats_dir, load_config
 except ImportError:
     from umi_utils import cluster_umis
+    from gtf import open_gtf, parse_gtf_attr
     from h5ad_export import export_h5ad
     from dge_utils import (
         balance_reference_chunks,
@@ -578,32 +580,25 @@ def load_genes_from_gtf(gtf_file):
     gene_order = []
     gene_map = {}
     seen_genes = set()
-    
-    with open(gtf_file, 'r') as f:
+
+    with open_gtf(gtf_file) as f:
         for line in f:
             if line.startswith('#'): continue
             parts = line.strip().split('\t')
             if len(parts) < 9: continue
             if parts[2] != 'exon': continue # Use exons to find gene entries
-            
+
             attributes = parts[8]
-            gene_id = None
-            if 'gene_id "' in attributes:
-                gene_id = attributes.split('gene_id "')[1].split('"')[0]
-            elif 'gene_id' in attributes: # Fallback
-                try: gene_id = attributes.split('gene_id')[1].strip().split(';')[0].strip('"')
-                except: pass
-            
+            gene_id = parse_gtf_attr(attributes, "gene_id")
+
             if not gene_id or gene_id in seen_genes: continue
-            
-            gene_name = gene_id
-            if 'gene_name "' in attributes:
-                gene_name = attributes.split('gene_name "')[1].split('"')[0]
-            
+
+            gene_name = parse_gtf_attr(attributes, "gene_name") or gene_id
+
             seen_genes.add(gene_id)
             gene_order.append(gene_id)
             gene_map[gene_id] = gene_name
-            
+
     return gene_order, gene_map
 
 def write_sparse_matrix(counts_dict, gene_list, gene_names_map, barcode_list, out_dir, subdir_name):

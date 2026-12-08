@@ -25,7 +25,11 @@ pub(crate) struct GeneBodyModels {
 
 pub(crate) fn open_text_reader(path: &Path) -> Result<Box<dyn BufRead>> {
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
-    if path.extension().and_then(|s| s.to_str()) == Some("gz") {
+    if path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
+    {
         Ok(Box::new(BufReader::new(MultiGzDecoder::new(file))))
     } else {
         Ok(Box::new(BufReader::new(file)))
@@ -33,20 +37,50 @@ pub(crate) fn open_text_reader(path: &Path) -> Result<Box<dyn BufRead>> {
 }
 
 fn parse_gtf_attr(attributes: &str, key: &str) -> Option<String> {
-    let quoted_prefix = format!("{key} \"");
-    if let Some(pos) = attributes.find(&quoted_prefix) {
-        let rest = &attributes[pos + quoted_prefix.len()..];
-        if let Some(end) = rest.find('"') {
-            return Some(rest[..end].to_string());
+    const SEPARATORS: [char; 7] = [' ', '\t', '\r', '\n', '\u{b}', '\u{c}', '='];
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let fields = attributes.split(|c| {
+        if escaped {
+            escaped = false;
+        } else if in_quotes && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            in_quotes = !in_quotes;
+        } else if c == ';' && !in_quotes {
+            return true;
         }
-    }
-    if let Some(pos) = attributes.find(key) {
-        let rest = attributes[pos + key.len()..].trim_start();
-        if let Some(first) = rest.split(';').next() {
-            let trimmed = first.trim().trim_matches('"');
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+        false
+    });
+    for field in fields {
+        let trimmed = field.trim();
+        let Some(rest) = trimmed.strip_prefix(key) else {
+            continue;
+        };
+        if !rest.starts_with(SEPARATORS) {
+            continue;
+        }
+        let value = rest.trim_start_matches(SEPARATORS);
+        if let Some(quoted) = value.strip_prefix('"') {
+            if let Some(inner) = quoted.strip_suffix('"').filter(|s| !s.is_empty()) {
+                // An escaped quote belongs to the value, even when followed by a semicolon.
+                let mut escaped = false;
+                let valid = inner.chars().all(|c| {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        return false;
+                    }
+                    true
+                });
+                if valid && !escaped {
+                    return Some(inner.to_string());
+                }
             }
+        } else if !value.is_empty() {
+            return Some(value.to_string());
         }
     }
     None

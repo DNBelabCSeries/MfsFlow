@@ -186,7 +186,8 @@ pub(crate) fn assign_exons<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fc_postprocess::IntronEntry;
+    use crate::fc_postprocess::{fill_alignment_blocks_0based, IntronEntry};
+    use rust_htslib::bam::record::CigarString;
 
     #[test]
     fn largest_overlap_uses_union_and_prefers_two_end_hits_without_multi_overlap() {
@@ -235,6 +236,75 @@ mod tests {
         assert_eq!(
             assign_exons(&records, &blocks, &annotation, 1, 1.0, true),
             ExonCall::OverlappingLength,
+        );
+    }
+
+    #[test]
+    fn cigar_deletions_are_excluded_from_overlap_and_fraction_denominator() {
+        let mut bins = IntronChromBins::default();
+        bins[0].insert(
+            0,
+            vec![
+                IntronEntry {
+                    start: 0,
+                    end: 100,
+                    gene_id: "G1".into(),
+                },
+                IntronEntry {
+                    start: 100,
+                    end: 200,
+                    gene_id: "G3".into(),
+                },
+            ],
+        );
+        let annotation = [Some(bins)];
+
+        // pos=87 (0-based), 8M5D12M -> [87, 95) in G1 (8bp), [100, 112) in G3 (12bp).
+        let mut r_del = Record::new();
+        r_del.set_tid(0);
+        r_del.set_flags(0);
+        r_del.set_pos(87);
+        r_del.set(
+            b"del",
+            Some(&CigarString(vec![
+                Cigar::Match(8),
+                Cigar::Del(5),
+                Cigar::Match(12),
+            ])),
+            &[b'A'; 20],
+            &[30; 20],
+        );
+        let records = [r_del];
+        let mut blocks = [Vec::new()];
+        fill_alignment_blocks_0based(&records[0], &mut blocks[0]);
+        assert_eq!(blocks[0], [(87, 95), (100, 112)]);
+        assert_eq!(
+            assign_exons(&records, &blocks, &annotation, 1, 0.0, false),
+            ExonCall::Assigned(Cow::Borrowed("G3")),
+        );
+
+        // pos=90 (0-based), 5M10D5M -> [90, 95) in G1 (5bp), [105, 110) in G3 (5bp);
+        // aligned fragment_length=10, so fracOverlap=0.5 => minimum=5 => Ambiguity (not OverlappingLength).
+        let mut r_frac = Record::new();
+        r_frac.set_tid(0);
+        r_frac.set_flags(0);
+        r_frac.set_pos(90);
+        r_frac.set(
+            b"frac",
+            Some(&CigarString(vec![
+                Cigar::Match(5),
+                Cigar::Del(10),
+                Cigar::Match(5),
+            ])),
+            &[b'A'; 10],
+            &[30; 10],
+        );
+        let records = [r_frac];
+        fill_alignment_blocks_0based(&records[0], &mut blocks[0]);
+        assert_eq!(blocks[0], [(90, 95), (105, 110)]);
+        assert_eq!(
+            assign_exons(&records, &blocks, &annotation, 1, 0.5, false),
+            ExonCall::Ambiguity,
         );
     }
 }

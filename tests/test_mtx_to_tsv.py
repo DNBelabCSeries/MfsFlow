@@ -90,6 +90,33 @@ class MtxToTsvTests(unittest.TestCase):
         _write_text(gtf_path, "\n".join(gtf_lines) + "\n")
         return matrix_dir, gtf_path
 
+    def test_counting_and_tsv_share_gtf_attribute_rules(self):
+        from mfsflow.scripts.dge_analysis import load_genes_from_gtf, write_sparse_matrix
+        from mfsflow.scripts.run_featurecounts import parse_gtf_and_create_saf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gtf = root / "genes.gtf.gz"
+            _write_text(
+                gtf,
+                'chr1\tT\texon\t1\t500\t.\t+\t.\tgene_id=G1; gene_name "alpha; beta";\n'
+                'chr1\tT\texon\t1001\t2000\t.\t+\t.\tref_gene_id "WRONG"; gene_id G2;\n',
+            )
+            saf, names = parse_gtf_and_create_saf(gtf, str(root / "genes"))
+            self.assertEqual(names, {"G1": "alpha; beta", "G2": "G2"})
+            self.assertEqual(
+                [line[0] for line in _read_tsv(Path(saf))[1:]], ["G1", "G2"]
+            )
+            order, gene_map = load_genes_from_gtf(gtf)
+            self.assertEqual(gene_map, names)
+            write_sparse_matrix({"BC1": {"G1": 1, "G2": 1}}, order, gene_map, ["BC1"], root, "mex")
+
+            out = root / "tables"
+            mtx_to_tsv.export_tables(root / "expression" / "mex", gtf, out)
+            self.assertEqual(_read_tsv(out / "count.tsv")[1:], [["G1", "alpha; beta", "1"], ["G2", "G2", "1"]])
+            self.assertEqual(_read_tsv(out / "fpkm.tsv")[1][2], "1000000")
+            self.assertAlmostEqual(float(_read_tsv(out / "tpm.tsv")[1][2]), 2e6 / 3, places=3)
+
     def test_exports_count_fpkm_and_tpm_with_gene_id_and_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
