@@ -72,7 +72,10 @@ class ReportMetadataTests(unittest.TestCase):
                 "backend": "rust_count_dge",
                 "strategy": "hybrid",
                 "counting_threads": 4,
-                "bam_sort": {"threads": 4, "memory_mb_per_thread": None},
+                "bam_sort": {
+                    "threads": 4, "memory_mb_per_thread": 4096,
+                    "job_memory_limit_mib": 32768, "memory_source": "Linux cgroup",
+                },
                 "writeback_profile": True,
             }
             runtime = SimpleNamespace(project="sample", out_dir=str(outdir), config=config)
@@ -92,7 +95,8 @@ class ReportMetadataTests(unittest.TestCase):
             report = generate_multi_report("sample", str(outdir), config)
             html = report.read_text()
             for label in ("Rust (mfs-accel count-dge)", "BAM sort thread cap configured",
-                          "BAM sort extra threads used", "samtools default", "25%", "Pass 2 profiling requested"):
+                          "BAM sort extra threads used", "BAM sort memory used (MiB per thread)",
+                          "4096", "32768 (Linux cgroup)", "25%", "Pass 2 profiling requested"):
                 self.assertIn(label, html)
             outs = root / "outs"
             recorded_execution = json.loads((outs / "run_manifest.json").read_text())["counting_execution"]

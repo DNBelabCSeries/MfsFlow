@@ -24,7 +24,7 @@ FINAL_BAM = "sample.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam"
 
 @unittest.skipUnless(ACCEL and FEATURECOUNTS and SAMTOOLS, "requires the three CI parity executables")
 class CountDgeParityTests(unittest.TestCase):
-    def inputs(self, directory, swapped=False, supplementary=False, multi_overlap=False, repeats=1):
+    def inputs(self, directory, swapped=False, supplementary=False, multi_overlap=False, repeats=1, r2_only=False):
         import pysam
 
         (directory / "config").mkdir(parents=True)
@@ -75,12 +75,60 @@ class CountDgeParityTests(unittest.TestCase):
                         if umi:
                             record.set_tag("UR", umi)
                         bam.write(record)
+                if r2_only and branch == "umi":
+                    chr1_idx = chroms.index("chr1")
+                    for name, pos, ur, unplaced in [
+                        ("r2_only_exon", 30, "CCGG", False),
+                        ("r2_only_intron", 130, "GGCC", False),
+                        ("unplaced_r2_exon", 30, "AACC", True),
+                        ("unplaced_r2_intron", 130, "CGTA", True),
+                    ]:
+                        r1 = pysam.AlignedSegment()
+                        r1.query_name = name
+                        r1.flag = 101
+                        r1.reference_id = -1 if unplaced else chr1_idx
+                        r1.reference_start = -1 if unplaced else pos
+                        r1.next_reference_id = chr1_idx
+                        r1.next_reference_start = pos
+                        r1.query_sequence = "A" * 20
+                        r1.mapping_quality = 0
+                        r1.set_tag("CB", "A1")
+                        r1.set_tag("UR", ur)
+                        bam.write(r1)
+
+                        r2 = pysam.AlignedSegment()
+                        r2.query_name = name
+                        r2.flag = 153
+                        r2.reference_id = chr1_idx
+                        r2.reference_start = pos
+                        r2.next_reference_id = -1 if unplaced else chr1_idx
+                        r2.next_reference_start = -1 if unplaced else pos
+                        r2.query_sequence = "A" * 20
+                        r2.cigarstring = "20M"
+                        r2.mapping_quality = 60
+                        r2.set_tag("CB", "A1")
+                        r2.set_tag("NH", 1)
+                        r2.set_tag("UR", ur)
+                        bam.write(r2)
+
+                    for flag in (77, 141):
+                        rec = pysam.AlignedSegment()
+                        rec.query_name = "both_unmapped"
+                        rec.flag = flag
+                        rec.reference_id = rec.next_reference_id = -1
+                        rec.reference_start = rec.next_reference_start = -1
+                        rec.query_sequence = "A" * 20
+                        rec.mapping_quality = 0
+                        rec.set_tag("CB", "A1")
+                        rec.set_tag("UR", "ATAT")
+                        bam.write(rec)
 
     def count(
         self, directory, fusion, distance, swapped=False, supplementary=False,
         coverage_target=0, multi_overlap=False, samtools=SAMTOOLS, threads=2, repeats=1,
+        job_memory_mib=None, r2_only=False,
     ):
-        self.inputs(directory, swapped, supplementary, multi_overlap, repeats)
+        self.inputs(directory, swapped, supplementary, multi_overlap, repeats, r2_only=r2_only)
         profile_writeback = fusion and (distance == 1 or coverage_target > 0)
         config = {
             "project": "sample", "out_dir": str(directory), "read_layout": "PE",
@@ -96,27 +144,36 @@ class CountDgeParityTests(unittest.TestCase):
             config["performance_opts"].update(bam_sort_threads=1, bam_sort_memory_mb=2)
         yaml_file = directory / "config/run.yaml"
         yaml_file.write_text(json.dumps(config))
+        env = os.environ.copy()
+        if job_memory_mib is not None:
+            env.update(SLURM_JOB_ID="42", SLURM_MEM_PER_NODE=str(job_memory_mib))
+        if profile_writeback:
+            env["MFSFLOW_PROFILE_BAM_WRITEBACK"] = "1"
         runtime = SimpleNamespace(
             project="sample", analysis_dir=str(directory), yaml_file=str(yaml_file),
             python_exec=sys.executable, tools=SimpleNamespace(samtools=samtools),
-            resolve_script=lambda name: str(SCRIPT_DIR / name), config=config,
+            resolve_script=lambda name: str(SCRIPT_DIR / name), config=config, exec_env=env,
         )
         commands = []
 
         def execute(command, _label):
             commands.append(Path(command[1]).name)
-            env = os.environ.copy()
-            if profile_writeback:
-                env["MFSFLOW_PROFILE_BAM_WRITEBACK"] = "1"
             result = subprocess.run(command, capture_output=True, text=True, env=env)
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
             if fusion and distance == 1:
                 self.assertIn("BAM sort: -@ 1, memory per sorting thread: 2 MiB", result.stderr)
+            if job_memory_mib is not None and distance == 0:
+                self.assertIn("BAM sort: -@ 0, memory per sorting thread: 48 MiB", result.stderr)
             if profile_writeback:
                 self.assertIn("Pass 2 profile (UMI)", result.stderr)
 
-        run_counting_stage(runtime, execute)
+        execution = run_counting_stage(runtime, execute)
+        if job_memory_mib is not None and distance == 0:
+            self.assertEqual(execution["bam_sort"], {
+                "threads": 0, "memory_mb_per_thread": 48,
+                "job_memory_limit_mib": 96, "memory_source": "Slurm --mem",
+            })
         return commands
 
     def outputs(self, directory):
@@ -137,7 +194,7 @@ class CountDgeParityTests(unittest.TestCase):
                 legacy = Path(tmpdir) / "legacy"
                 fused = Path(tmpdir) / "fused"
                 self.assertEqual(self.count(legacy, False, distance), ["run_featurecounts.py", "dge_analysis.py"])
-                self.assertEqual(self.count(fused, True, distance), ["run_fused_count_dge.py"])
+                self.assertEqual(self.count(fused, True, distance, job_memory_mib=96), ["run_fused_count_dge.py"])
                 self.assertEqual(self.outputs(legacy), self.outputs(fused))
                 self.assertFalse(list(fused.glob("*.temp_sorted.bam")))
 
@@ -261,3 +318,52 @@ class CountDgeParityTests(unittest.TestCase):
             self.assertEqual(fused_tags["UR"], "ACGT")
             self.assertNotIn("GX", fused_tags)
             self.assertNotIn("RE", fused_tags)
+
+    def test_r2_only_mapped_exon_and_intron_parity(self):
+        import pysam
+
+        for distance in (0, 1):
+            with self.subTest(distance=distance), TemporaryDirectory() as tmpdir:
+                legacy = Path(tmpdir) / "legacy"
+                fused = Path(tmpdir) / "fused"
+                self.count(legacy, False, distance, r2_only=True)
+                self.count(fused, True, distance, r2_only=True)
+
+                legacy_outputs = self.outputs(legacy)
+                fused_outputs = self.outputs(fused)
+                self.assertEqual(legacy_outputs, fused_outputs)
+
+                stats = fused_outputs[Path("stats/sample.read_stats.json")]["read_stats"]["A1"]
+                self.assertEqual(stats["Exon"], 6)
+                self.assertEqual(stats["Intron"], 4)
+                self.assertEqual(stats["Unmapped"], 1)
+
+                cms = fused_outputs[Path("stats/sample.cell_matrix_stats.json")]
+                self.assertEqual(cms["read"]["exon"]["A1"]["umis"], 6)
+                self.assertEqual(cms["read"]["intron"]["A1"]["umis"], 4)
+                self.assertEqual(cms["read"]["inex"]["A1"]["umis"], 10)
+                expected_umi_exon = 4 if distance == 0 else 3
+                expected_umi_intron = 4 if distance == 0 else 3
+                self.assertEqual(cms["umi"]["exon"]["A1"]["umis"], expected_umi_exon)
+                self.assertEqual(cms["umi"]["intron"]["A1"]["umis"], expected_umi_intron)
+                self.assertEqual(cms["umi"]["inex"]["A1"]["umis"], expected_umi_exon + expected_umi_intron)
+
+                for directory in (legacy, fused):
+                    with pysam.AlignmentFile(directory / FINAL_BAM) as bam:
+                        by_name = {}
+                        for rec in bam.fetch(until_eof=True):
+                            by_name.setdefault(rec.query_name, []).append(dict(rec.get_tags()))
+                        for name, expected_tags in [
+                            ("r2_only_exon", ("G1", "E", "CCGG")),
+                            ("r2_only_intron", ("G1", "N", "GGCC")),
+                            ("unplaced_r2_exon", ("G1", "E", "AACC")),
+                            ("unplaced_r2_intron", ("G1", "N", "CGTA")),
+                        ]:
+                            self.assertEqual(len(by_name[name]), 2)
+                            for tags in by_name[name]:
+                                self.assertEqual((tags.get("GX"), tags.get("RE"), tags.get("UB")), expected_tags)
+                        self.assertEqual(len(by_name["both_unmapped"]), 2)
+                        for tags in by_name["both_unmapped"]:
+                            self.assertIsNone(tags.get("GX"))
+                            self.assertIsNone(tags.get("RE"))
+                            self.assertEqual(tags.get("UB"), "ATAT" if distance == 0 else None)

@@ -153,7 +153,7 @@ mfsflow \
 | `--samtools-view-threads` | No | Extra `samtools view` BGZF workers in the STAR input pipe (shares the Mapping thread budget) |
 | `--star-genome-load` | No | STAR genome loading mode (`NoSharedMemory` or `LoadAndKeep`; `LoadAndKeep` requires an index with embedded junctions, single-pass mapping, and no added FASTA/GTF; shared-node users should run `STAR --genomeDir <star_index> --genomeLoad Remove` afterward to free shared memory) |
 | `--bam-sort-threads` | No | Caps the final coordinate sort parallelism in fused Counting |
-| `--bam-sort-memory-mb` | No | Memory in MiB per thread for the final coordinate sort in fused Counting |
+| `--bam-sort-memory-mb` | No | Override the per-thread memory in MiB for the final coordinate sort in fused Counting. By default the sort uses half of the detected job memory limit across all sort workers. |
 
 When none of `--plate`, `--manual`, or `--expectBarcode` is specified, the pipeline automatically runs barcode discovery mode, inferring the barcode set from observed reads.
 

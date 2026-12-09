@@ -135,7 +135,7 @@ def _probe_pigz_runtime(command):
         )
 
 
-def _pigz_fallback(command):
+def _pigz_fallback(command, cache_dir=None):
     """Find a working system pigz or the packaged pure-Python fallback."""
     system_pigz = shutil.which("pigz")
     if system_pigz and os.path.realpath(system_pigz) != os.path.realpath(str(command)):
@@ -150,13 +150,14 @@ def _pigz_fallback(command):
         try:
             from mfsflow.tool_runtime import ensure_executable_file
 
-            return ensure_executable_file(compatibility, tool_name="pigz_compat")
+            return ensure_executable_file(compatibility, tool_name="pigz_compat", cache_dir=cache_dir)
         except (OSError, RuntimeError):
             pass
     return None
 
 
 def check_external_tools(config):
+    cache_dir = (config.get("performance_opts") or {}).get("tool_cache")
     stage = config.get("which_stage", config.get("which_Stage", FILTERING))
     start_index = STAGE_ORDER.index(stage)
     remaining = set(STAGE_ORDER[start_index:])
@@ -175,7 +176,7 @@ def check_external_tools(config):
         if _tool_available(path):
             continue
         if name == "pigz":
-            fallback = _pigz_fallback(path)
+            fallback = _pigz_fallback(path, cache_dir=cache_dir)
             if fallback is not None:
                 config["pigz_exec"] = fallback
                 required[name] = fallback
@@ -191,7 +192,7 @@ def check_external_tools(config):
         except RuntimeError as exc:
             if name != "pigz":
                 raise
-            fallback = _pigz_fallback(path)
+            fallback = _pigz_fallback(path, cache_dir=cache_dir)
             if fallback is None:
                 raise RuntimeError(
                     f"Bundled pigz is not usable ({exc}). Install a compatible pigz or set "
@@ -255,7 +256,7 @@ def check_reference_integrity(config):
     gtf = reference.get("GTF_file", "")
     if not os.path.isfile(gtf) or os.path.getsize(gtf) == 0:
         raise RuntimeError(f"GTF file is missing or empty: {gtf}")
-    opener = gzip.open if str(gtf).endswith(".gz") else open
+    opener = gzip.open if str(gtf).lower().endswith(".gz") else open
     try:
         with opener(gtf, "rt") as handle:
             if not any(line.strip() and not line.startswith("#") for line in handle):

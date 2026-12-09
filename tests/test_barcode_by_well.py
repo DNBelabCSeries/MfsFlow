@@ -9,12 +9,23 @@ except ImportError:
     pd = None
 
 if pd is not None:
-    from mfsflow.scripts.barcode_detection import write_barcodes_by_well
+    from mfsflow.scripts.barcode_detection import fast_hamming_binning, write_barcodes_by_well
 else:
     write_barcodes_by_well = None
 
 
 class BarcodeByWellTests(unittest.TestCase):
+    @unittest.skipIf(pd is None, "pandas is not installed")
+    def test_mixed_whitelist_lengths_match_only_within_length(self):
+        for distance in (0, 1, 2):
+            with self.subTest(distance=distance):
+                matches, raw = fast_hamming_binning(
+                    ["AAA", "AAAA", "AACC"], ["AAA", "AAAA", "AAAC"], distance,
+                )
+                self.assertEqual(set(zip(matches.falseBC, matches.trueBC)), {("AAA", "AAA"), ("AAAA", "AAAA")})
+                if distance:
+                    self.assertEqual(set(raw[raw.falseBC == "AAAC"].trueBC), {"AAAA", "AACC"})
+
     @unittest.skipIf(pd is None, "pandas is not installed")
     def test_write_barcodes_by_well_combines_umi_and_internal_counts(self):
         with tempfile.TemporaryDirectory() as tmpdir:

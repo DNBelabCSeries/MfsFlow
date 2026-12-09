@@ -17,7 +17,7 @@ try:
     from mfsflow.path_layout import expression_dir, load_config
 except ImportError:
     from path_layout import expression_dir, load_config
-from mfsflow.counting_runtime import fused_thread_settings
+from mfsflow.counting_runtime import fused_thread_settings, resolve_fused_bam_sort
 from mfsflow.scripts.dge_analysis import (
     _as_bool,
     export_h5ad,
@@ -67,7 +67,7 @@ def build_fused_count_dge_spec(
     os.makedirs(saf_dir, exist_ok=True)
     saf_prefix = os.path.join(saf_dir, f"{project}")
 
-    exon_extension_flag = bool(reference_opts.get("exon_extension", False))
+    exon_extension_flag = _as_bool(reference_opts.get("exon_extension"), default=False)
     extension_length = int(reference_opts.get("extension_length", 0))
     buffer_length = int(reference_opts.get("buffer_length", extension_length // 2))
 
@@ -135,10 +135,10 @@ def build_fused_count_dge_spec(
     genes = list(map(list, gene_names.items()))
 
     ham_dist = int(counting_opts.get("Ham_Dist", 0))
-    count_introns = bool(counting_opts.get("introns", True))
+    count_introns = _as_bool(counting_opts.get("introns"), default=True)
     collect_global_umis = _as_bool(config.get("make_stats", True), default=True)
     fraction_overlap = float(counting_opts.get("fraction_overlap", 0) or 0)
-    allow_multi_overlap = bool(counting_opts.get("multi_overlap", False))
+    allow_multi_overlap = _as_bool(counting_opts.get("multi_overlap"), default=False)
     prefiltered_unused = _load_prefiltered_unused_bc_reads(out_dir, project)
 
     return {
@@ -212,6 +212,15 @@ def main():
     for option in ("bam_sort_threads", "bam_sort_memory_mb"):
         if spec[option] is not None and option not in help_text:
             raise RuntimeError(f"Selected mfs-accel does not support performance_opts.{option}")
+    if spec["sort_out_bam"]:
+        sort = resolve_fused_bam_sort(spec, help_text)
+        spec["bam_sort_memory_mb"] = sort["memory_mb_per_thread"]
+        if "memory_source" in sort:
+            print(
+                f"Automatic BAM sort memory: {sort['memory_mb_per_thread']} MiB per sorting thread "
+                f"from a {sort['job_memory_limit_mib']} MiB job limit ({sort['memory_source']}).",
+                flush=True,
+            )
 
     with tempfile.NamedTemporaryFile(
         mode="w",

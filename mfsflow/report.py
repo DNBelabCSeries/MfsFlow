@@ -1236,6 +1236,11 @@ def _build_config_summary_html(config, counting_execution=None):
             ("BAM sort memory used (MiB per thread)",
              bam_sort.get("memory_mb_per_thread") or "samtools default", {}),
         ])
+        if bam_sort.get("memory_source"):
+            performance_rows.append((
+                "Job memory limit used for BAM sort (MiB)",
+                f"{bam_sort['job_memory_limit_mib']} ({bam_sort['memory_source']})", {},
+            ))
     if execution.get("writeback_profile"):
         performance_rows.append(
             ("Pass 2 profiling requested",

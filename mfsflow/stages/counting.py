@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 
-from mfsflow.counting_runtime import fused_thread_settings
+from mfsflow.counting_runtime import fused_thread_settings, resolve_fused_bam_sort
 from mfsflow.fs_utils import remove_path
 from mfsflow.logging_utils import log_info
 from mfsflow.path_layout import expression_dir, stats_dir
@@ -109,17 +109,9 @@ def run_counting_stage(runtime, run_stage_cmd):
                         and getattr(runtime, "exec_env", {}).get("MFSFLOW_PROFILE_BAM_WRITEBACK") == "1",
                     }
                     if sorted_bam:
-                        configured_sort = settings["bam_sort_threads"]
-                        threads = settings["threads"]
-                        if configured_sort is None:
-                            configured_sort = (
-                                min(threads // 2, max(0, threads - 2))
-                                if "ordered_parallel_counting" in probe.stdout else threads
-                            )
-                        execution["bam_sort"] = {
-                            "threads": min(threads, configured_sort),
-                            "memory_mb_per_thread": settings["bam_sort_memory_mb"],
-                        }
+                        execution["bam_sort"] = resolve_fused_bam_sort(
+                            settings, probe.stdout, getattr(runtime, "exec_env", None),
+                        )
                     return execution
         log_info("Compatible Rust count-dge unavailable. Using the featureCounts path.")
 

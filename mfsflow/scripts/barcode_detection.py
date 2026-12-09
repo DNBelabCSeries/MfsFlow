@@ -24,6 +24,27 @@ except ImportError:
 # Suppress pandas chained assignment warnings
 pd.options.mode.chained_assignment = None
 
+
+def _parse_barcode_binning(barcode_opts, default=0):
+    raw = (barcode_opts or {}).get("BarcodeBinning")
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return int(raw)
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return default
+        lowered = raw.lower()
+        if lowered in ("true", "yes", "on"):
+            return 1
+        if lowered in ("false", "no", "off"):
+            return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
 def read_whitelist(bcfile):
     """
     Reads a whitelist file robustly.
@@ -269,7 +290,20 @@ def fast_hamming_binning(true_bcs, candidate_bcs, threshold=1, threads=1):
         return pd.DataFrame(), pd.DataFrame()
 
     true_set = set(true_list)
-    bc_len = len(next(iter(true_set)))
+    lengths = sorted({len(barcode) for barcode in true_set})
+    if len(lengths) > 1:
+        # Hamming distance is defined only between strings of equal length.
+        results = [
+            fast_hamming_binning(
+                [barcode for barcode in true_set if len(barcode) == length],
+                [barcode for barcode in cand_list if len(barcode) == length],
+                threshold, threads,
+            )
+            for length in lengths
+        ]
+        return (pd.concat([final for final, _ in results], ignore_index=True),
+                pd.concat([raw for _, raw in results], ignore_index=True))
+    bc_len = lengths[0]
 
     if threshold < 0:
         return pd.DataFrame(), pd.DataFrame()
@@ -450,10 +484,10 @@ def main():
     empty_bin_file = os.path.join(output_base, f"{project}.BCbinning.txt")
     
     # --- Step 2: Binning ---
-    bc_opts = opt.get('barcodes', {})
+    bc_opts = opt.get('barcodes') or {}
     do_binning = False
-    
-    if bc_opts.get('BarcodeBinning', 0) > 0:
+
+    if _parse_barcode_binning(bc_opts, default=0) > 0:
         do_binning = True
     if bc_opts.get('barcode_sharing'):
         # Generic barcode sharing uses the same Hamming recovery path here.
@@ -466,9 +500,9 @@ def main():
         # Candidates: all non-kept barcodes, including low-count tail barcodes.
         candidates_df = df_processed[~df_processed['keep']]
         candidates_bcs = candidates_df['XC'].values
-        
+
         if len(candidates_bcs) > 0:
-            threshold = bc_opts.get('BarcodeBinning', 1)
+            threshold = _parse_barcode_binning(bc_opts, default=1)
             bin_map, bin_map_raw = fast_hamming_binning(true_bcs, candidates_bcs, threshold=threshold, threads=opt.get('num_threads', 1))
             
             if not bin_map.empty:

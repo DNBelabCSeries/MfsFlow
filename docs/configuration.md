@@ -378,7 +378,7 @@ counting_opts:
 | `performance_opts.disk_space_multiplier` | number | 4.0 | Estimated workspace requirement relative to FASTQ size |
 | `performance_opts.max_dge_workers` | int | null | Optional upper bound for Python counting and UMI clustering workers and the Rust DGE worker pool. This limits concurrency rather than total memory usage. |
 | `performance_opts.bam_sort_threads` | int | null | Overrides the number of additional final BAM sort threads in fused Counting. The automatic budget reserves threads for BAM tag preparation. |
-| `performance_opts.bam_sort_memory_mb` | int | null | Approximate memory per sorting thread in MiB for the final BAM in fused Counting. By default samtools chooses its own memory setting. Lower values may increase sort spill files. |
+| `performance_opts.bam_sort_memory_mb` | int | null | Approximate memory per sorting thread in MiB for the final BAM in fused Counting. Null allocates half of the detected job memory limit across the sort threads, or uses the samtools default when the job limit is unknown. |
 | `performance_opts.samtools_view_threads` | int | null | Extra BGZF workers for STAR's SAM input conversion. An explicit value shares `num_threads` with STAR. Zero disables extra BGZF workers. |
 | `performance_opts.star_genome_load` | string | NoSharedMemory | Set to `LoadAndKeep` to reuse an index in shared memory on the same Linux node. Requires a STAR index with embedded splice junctions and single-pass mapping without additional reference sequences or junctions. STAR keeps this allocation until removed with `STAR --genomeDir INDEX --genomeLoad Remove`. |
 | `performance_opts.mapping_timeout_sec` | number | null | Optional timeout for each corrector-to-STAR mapping stream; null disables it |
@@ -391,6 +391,8 @@ counting_opts:
 - `--samtools-view-threads 6` → `performance_opts.samtools_view_threads: 6`
 - `--star-genome-load LoadAndKeep` → `performance_opts.star_genome_load: LoadAndKeep`
 - `--bam-sort-threads 8 --bam-sort-memory-mb 1024` sets the final BAM sort to eight extra workers and approximately 1 GiB of memory per sorting thread.
+
+Automatic BAM sort memory uses the lowest limit available from Linux cgroups or the Slurm job allocation. The pipeline divides half of that limit by the actual sort worker count, with one worker used for the calculation when `samtools sort -@ 0` is selected. For example, a 64 GiB job with `-@ 15` uses `-m 2184M`. Set `--bam-sort-memory-mb` to override the calculation. The pipeline log and report show the chosen value.
 
 ### Example
 ```yaml

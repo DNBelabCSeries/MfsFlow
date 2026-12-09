@@ -911,8 +911,10 @@ def _effective_intron_is_reverse(read):
 
 class _IntronMate(NamedTuple):
     key: tuple
+    chrom: str
     read2: bool
-    reverse: bool
+    effective_reverse: bool
+    unmapped: bool
     blocks: list
     status: str
 
@@ -931,23 +933,26 @@ def _intron_mate(record):
         flag = int(fields[1])
     else:
         flag = record.flag
-    if not flag & 1 or flag & 0x90c or flag & 0xc0 not in (0x40, 0x80):
+    if not flag & 1 or (flag & 0x900) or (flag & 0x0c) == 0x0c or flag & 0xc0 not in (0x40, 0x80):
         return None
+    unmapped = bool(flag & 0x4)
+    read2 = bool(flag & 0x80)
+    effective_reverse = bool(flag & 0x10) ^ read2
     if isinstance(record, str):
         status = _sam_tag(fields, "XS")
         if status not in ("Unassigned_NoFeatures", "Unassigned_Ambiguity") or _sam_tag(fields, "XT"):
             return None
         name, chrom = fields[0], fields[2]
         group = _sam_tag(fields, "RG")
-        blocks = _sam_blocks(int(fields[3]), fields[5])
+        blocks = [] if unmapped else _sam_blocks(int(fields[3]), fields[5])
     else:
         status = record.get_tag("XS") if record.has_tag("XS") else None
         if status not in ("Unassigned_NoFeatures", "Unassigned_Ambiguity") or record.has_tag("XT"):
             return None
         name, chrom = record.query_name, record.reference_name
         group = record.get_tag("RG") if record.has_tag("RG") else None
-        blocks = record.get_blocks()
-    return _IntronMate((name, group, chrom), bool(flag & 0x80), bool(flag & 0x10), blocks, status)
+        blocks = [] if unmapped else record.get_blocks()
+    return _IntronMate((name, group), chrom, read2, effective_reverse, unmapped, blocks, status)
 
 
 def _intron_pairs(records):
@@ -959,7 +964,12 @@ def _intron_pairs(records):
         if mate is not None:
             following = next(records, None)
             other = _intron_mate(following) if following is not None else None
-            if other is None or other.key != mate.key or other.read2 == mate.read2:
+            if (
+                other is None
+                or other.key != mate.key
+                or other.read2 == mate.read2
+                or (not mate.unmapped and not other.unmapped and other.chrom != mate.chrom)
+            ):
                 yield current, mate, None, None
                 current, mate = following, other
                 continue
@@ -977,11 +987,16 @@ def _fragment_introns(records, reopen, strand_mode, index, starts):
         return
 
     def assign(first, second):
-        r1 = second if first.read2 else first
-        # Project the union so bases sequenced by both ends contribute once.
-        blocks = _merge_half_open_intervals(first.blocks + second.blocks)
-        gene, category = _best_intron_assignment(
-            r1.key[2], blocks, strand_mode, r1.reverse, index, starts)
+        r1, r2 = (second, first) if first.read2 else (first, second)
+        mapped = r1 if not r1.unmapped else r2
+        if mapped.unmapped:
+            gene, category = None, "Intergenic"
+        else:
+            # Project the union so bases sequenced by both ends contribute once.
+            blocks = _merge_half_open_intervals(first.blocks + second.blocks)
+            gene, category = _best_intron_assignment(
+                mapped.chrom, blocks, strand_mode, mapped.effective_reverse, index, starts
+            )
         if not gene and "Unassigned_Ambiguity" in (first.status, second.status):
             category = "Ambiguity"
         return gene, category
@@ -1003,7 +1018,7 @@ def _fragment_introns(records, reopen, strand_mode, index, starts):
                     partner = pending.pop((key, not read2), None)
                     if partner is None:
                         pending[key, read2] = candidate
-                    else:
+                    elif partner.unmapped or candidate.unmapped or partner.chrom == candidate.chrom:
                         displaced[key] = assign(partner, candidate)
             result = displaced.get(mate.key)
         yield record, result
@@ -2030,7 +2045,7 @@ def run(args, cleanup):
     saf_prefix = os.path.join(saf_dir, f"{project}")
 
     reference_opts = config.get("reference", {})
-    exon_extension_flag = bool(reference_opts.get("exon_extension", False))
+    exon_extension_flag = _config_bool(reference_opts.get("exon_extension"), default=False)
     extension_length = int(reference_opts.get("extension_length", 0))
     buffer_length = int(reference_opts.get("buffer_length", extension_length // 2))
 
@@ -2069,12 +2084,12 @@ def run(args, cleanup):
         for i in range(100):
             dest_cov[i] += src_cov[i]
 
-    count_introns = bool(counting_opts.get("introns", True))
+    count_introns = _config_bool(counting_opts.get("introns"), default=True)
     featurecounts_strategy = str(counting_opts.get("featurecounts_strategy", "hybrid")).strip().lower()
     read_layout = str(config.get('read_layout', 'PE') or 'PE').upper()
     use_r_order = featurecounts_strategy in {"r", "r_order", "two_pass", "exact"}
     fraction_overlap = counting_opts.get("fraction_overlap", 0)
-    allow_multi_overlap = bool(counting_opts.get("multi_overlap", False))
+    allow_multi_overlap = _config_bool(counting_opts.get("multi_overlap"), default=False)
     gene_body_max_reads = int(counting_opts.get("gene_body_max_reads", 12000000) or 0)
     gene_body_sample_seed = int(counting_opts.get("gene_body_sample_seed", 42) or 42)
     umi_strand_mode, internal_strand_mode = resolve_counting_strand_modes(counting_opts)

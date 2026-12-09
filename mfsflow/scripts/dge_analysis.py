@@ -279,7 +279,13 @@ class Pass1Counts:
         self.global_umis = defaultdict(Counter)
 
     def add(self, read):
-        if not is_pair_representative(read) or read.is_unmapped:
+        if not is_pair_representative(read) or (
+            read.is_unmapped
+            and (
+                not getattr(read, "is_paired", False)
+                or getattr(read, "mate_is_unmapped", False)
+            )
+        ):
             return
         try:
             barcode = read.get_tag("CB")
@@ -329,7 +335,8 @@ def count_worker(args):
     try:
         with pysam.AlignmentFile(bam_file, "rb") as bam:
             for chrom in chroms:
-                for read in bam.fetch(chrom):
+                iterator = bam.fetch("*") if chrom == "__UNMAPPED__" else bam.fetch(chrom)
+                for read in iterator:
                     counts.add(read)
     except Exception as exc:
         labels = ", ".join(chroms) or "<no references>"
@@ -893,10 +900,11 @@ def process_bam_and_matrix(
 
             worker_count = resolve_worker_count(
                 threads,
-                len(references) or 1,
+                len(references) + 1,
                 performance_opts,
             )
             ref_chunks = balance_reference_chunks(references, mapped_counts, worker_count)
+            ref_chunks.append(["__UNMAPPED__"])
         
             print(f"Pass 1: Parallel Counting ({worker_count} workers, {len(ref_chunks)} chunks)...")
         

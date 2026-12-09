@@ -34,6 +34,80 @@ pub(super) struct Pass1Counts {
     pub(super) per_bc_pass1: FxHashMap<usize, BarcodePass1Data>,
 }
 
+fn count_fetched_records(
+    reader: &mut IndexedReader,
+    spec: &DgeSpec,
+    bc_to_idx: &FxHashMap<String, usize>,
+    gene_to_idx: &FxHashMap<String, usize>,
+    local: &mut ContigCounts,
+    record: &mut Record,
+) -> Result<()> {
+    while let Some(res) = reader.read(record) {
+        res?;
+        if !is_pair_representative(record)
+            || (record.is_unmapped() && (!record.is_paired() || record.is_mate_unmapped()))
+        {
+            continue;
+        }
+        let bc_idx = match aux_str(record, b"CB").and_then(|b| bc_to_idx.get(b)) {
+            Some(&idx) => idx,
+            None => continue,
+        };
+
+        let umi_key = aux_str(record, b"UR")
+            .filter(|s| !s.is_empty())
+            .map(|s| UmiKey::from_bytes(s.as_bytes()));
+        if spec.collect_global_umis {
+            if let Some(ref u) = umi_key {
+                *local
+                    .global_umis
+                    .entry(bc_idx)
+                    .or_default()
+                    .entry(u.clone())
+                    .or_insert(0) += 1;
+            }
+        }
+        let gene_idx = match aux_str(record, b"GX").and_then(|g| gene_to_idx.get(g)) {
+            Some(&idx) => idx,
+            None => continue,
+        };
+        let is_intron = match aux_str(record, b"RE") {
+            Some("N") => true,
+            Some("E") | None => false,
+            Some(_) => continue,
+        };
+        if !spec.count_introns && is_intron {
+            continue;
+        }
+        let read_target = if is_intron {
+            &mut local.read_intron
+        } else {
+            &mut local.read_exon
+        };
+        *read_target
+            .entry(bc_idx)
+            .or_default()
+            .entry(gene_idx)
+            .or_insert(0) += 1;
+
+        if let Some(u) = umi_key {
+            let umi_target = if is_intron {
+                &mut local.umi_intron
+            } else {
+                &mut local.umi_exon
+            };
+            *umi_target
+                .entry(bc_idx)
+                .or_default()
+                .entry(gene_idx)
+                .or_default()
+                .entry(u)
+                .or_insert(0) += 1;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn count_indexed_bam(
     spec: &DgeSpec,
     pool: &ThreadPool,
@@ -47,128 +121,57 @@ pub(super) fn count_indexed_bam(
         let n_targets = reader.header().target_count();
         let idx_stats = reader.index_stats().unwrap_or_default();
         let mut load_map: FxHashMap<i64, u64> = FxHashMap::default();
-        for (tid, _len, mapped, _unmapped) in idx_stats {
-            load_map.insert(tid, mapped);
+        for (tid, _len, mapped, unmapped) in idx_stats {
+            load_map.insert(tid, mapped.saturating_add(unmapped));
         }
         (0..n_targets)
             .map(|tid| (tid, *load_map.get(&(i64::from(tid))).unwrap_or(&0)))
             .collect()
     };
 
-    let ref_chunks = balance_tid_chunks(&tids_with_loads, threads);
+    enum Pass1Chunk {
+        Contigs(Vec<u32>),
+        Unmapped,
+    }
+
+    let mut chunks: Vec<Pass1Chunk> = balance_tid_chunks(&tids_with_loads, threads)
+        .into_iter()
+        .map(Pass1Chunk::Contigs)
+        .collect();
+    chunks.push(Pass1Chunk::Unmapped);
 
     let chunk_results: Vec<ContigCounts> = pool.install(|| {
-        ref_chunks
+        chunks
             .par_iter()
             .map(|chunk| -> Result<ContigCounts> {
                 let mut reader = IndexedReader::from_path(&spec.input_bam)?;
                 let mut local = ContigCounts::default();
                 let mut record = Record::new();
 
-                for &tid in chunk {
-                    reader.fetch(FetchDefinition::CompleteTid(tid as i32))?;
-                    while let Some(res) = reader.read(&mut record) {
-                        res?;
-                        if !is_pair_representative(&record) || record.is_unmapped() {
-                            continue;
+                match chunk {
+                    Pass1Chunk::Contigs(tids) => {
+                        for &tid in tids {
+                            reader.fetch(FetchDefinition::CompleteTid(tid as i32))?;
+                            count_fetched_records(
+                                &mut reader,
+                                spec,
+                                bc_to_idx,
+                                gene_to_idx,
+                                &mut local,
+                                &mut record,
+                            )?;
                         }
-                        let bc_idx = match aux_str(&record, b"CB").and_then(|b| bc_to_idx.get(b)) {
-                            Some(&idx) => idx,
-                            None => continue,
-                        };
-
-                        if spec.collect_global_umis {
-                            let umi_key = aux_str(&record, b"UR")
-                                .filter(|s| !s.is_empty())
-                                .map(|s| UmiKey::from_bytes(s.as_bytes()));
-                            if let Some(ref u) = umi_key {
-                                *local
-                                    .global_umis
-                                    .entry(bc_idx)
-                                    .or_default()
-                                    .entry(u.clone())
-                                    .or_insert(0) += 1;
-                            }
-                            let gene_idx =
-                                match aux_str(&record, b"GX").and_then(|g| gene_to_idx.get(g)) {
-                                    Some(&idx) => idx,
-                                    None => continue,
-                                };
-                            let is_intron = match aux_str(&record, b"RE") {
-                                Some("N") => true,
-                                Some("E") | None => false,
-                                Some(_) => continue,
-                            };
-                            if !spec.count_introns && is_intron {
-                                continue;
-                            }
-                            let read_target = if is_intron {
-                                &mut local.read_intron
-                            } else {
-                                &mut local.read_exon
-                            };
-                            *read_target
-                                .entry(bc_idx)
-                                .or_default()
-                                .entry(gene_idx)
-                                .or_insert(0) += 1;
-
-                            if let Some(u) = umi_key {
-                                let umi_target = if is_intron {
-                                    &mut local.umi_intron
-                                } else {
-                                    &mut local.umi_exon
-                                };
-                                *umi_target
-                                    .entry(bc_idx)
-                                    .or_default()
-                                    .entry(gene_idx)
-                                    .or_default()
-                                    .entry(u)
-                                    .or_insert(0) += 1;
-                            }
-                        } else {
-                            let gene_idx =
-                                match aux_str(&record, b"GX").and_then(|g| gene_to_idx.get(g)) {
-                                    Some(&idx) => idx,
-                                    None => continue,
-                                };
-                            let is_intron = match aux_str(&record, b"RE") {
-                                Some("N") => true,
-                                Some("E") | None => false,
-                                Some(_) => continue,
-                            };
-                            if !spec.count_introns && is_intron {
-                                continue;
-                            }
-                            let read_target = if is_intron {
-                                &mut local.read_intron
-                            } else {
-                                &mut local.read_exon
-                            };
-                            *read_target
-                                .entry(bc_idx)
-                                .or_default()
-                                .entry(gene_idx)
-                                .or_insert(0) += 1;
-
-                            if let Some(umi_str) = aux_str(&record, b"UR").filter(|s| !s.is_empty())
-                            {
-                                let u = UmiKey::from_bytes(umi_str.as_bytes());
-                                let umi_target = if is_intron {
-                                    &mut local.umi_intron
-                                } else {
-                                    &mut local.umi_exon
-                                };
-                                *umi_target
-                                    .entry(bc_idx)
-                                    .or_default()
-                                    .entry(gene_idx)
-                                    .or_default()
-                                    .entry(u)
-                                    .or_insert(0) += 1;
-                            }
-                        }
+                    }
+                    Pass1Chunk::Unmapped => {
+                        reader.fetch(FetchDefinition::Unmapped)?;
+                        count_fetched_records(
+                            &mut reader,
+                            spec,
+                            bc_to_idx,
+                            gene_to_idx,
+                            &mut local,
+                            &mut record,
+                        )?;
                     }
                 }
                 Ok(local)

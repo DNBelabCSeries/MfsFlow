@@ -967,7 +967,7 @@ class MappingAndCountingLogicTests(unittest.TestCase):
                 "make_stats": False,
                 "make_sorted_bam": True,
                 "read_layout": "PE",
-                "counting_opts": {"introns": True, "Ham_Dist": 0},
+                "counting_opts": {"introns": "no", "multi_overlap": "false", "Ham_Dist": 0},
                 "barcodes": {"umi_hamming_distance": 1},
                 "performance_opts": {},
             }
@@ -980,6 +980,8 @@ class MappingAndCountingLogicTests(unittest.TestCase):
                 )
             self.assertEqual(len(spec["inputs"]), 1)
             self.assertEqual(spec["inputs"][0]["source_label"], "UMI")
+            self.assertFalse(spec["count_introns"])
+            self.assertFalse(spec["allow_multi_overlap"])
             self.assertTrue(spec["sort_out_bam"])
             self.assertTrue(spec["out_bam"].endswith("proj.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam"))
             self.assertEqual(spec["barcodes"], ["A1"])

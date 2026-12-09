@@ -295,9 +295,10 @@ def resolve_mfs_accel(config=None):
             return found
 
     toolkit_dir = str(cfg.get("toolkit_directory") or "").strip()
+    cache_dir = (cfg.get("performance_opts") or {}).get("tool_cache")
     if toolkit_dir and bundled_tools_supported():
         try:
-            candidate = resolve_bundled_tool("mfs-accel", toolkit_dir)
+            candidate = resolve_bundled_tool("mfs-accel", toolkit_dir, cache_dir=cache_dir)
             if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
         except Exception:

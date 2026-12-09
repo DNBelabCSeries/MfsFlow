@@ -219,6 +219,17 @@ class FilteringSamplesheetTests(unittest.TestCase):
             self.assertEqual(umi_chunks, int_chunks)
             self.assertEqual(6, len(umi_chunks))
 
+    def test_parse_barcode_binning_handles_strings_none_and_booleans(self):
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": "1"}), 1)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": "0"}), 0)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": None}), 0)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": True}), 1)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": False}), 0)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": "true"}), 1)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": "false"}), 0)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": "bad"}), 0)
+        self.assertEqual(filtering._parse_barcode_binning({"BarcodeBinning": None}, default=1), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

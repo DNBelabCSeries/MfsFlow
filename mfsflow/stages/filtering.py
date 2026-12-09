@@ -45,6 +45,27 @@ def _wait_for_filter_slot(processes, log_path):
     return _wait_for_process_slot(processes, log_path, "fqfilter")
 
 
+def _parse_barcode_binning(barcode_opts, default=0):
+    raw = (barcode_opts or {}).get("BarcodeBinning")
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return int(raw)
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return default
+        lowered = raw.lower()
+        if lowered in ("true", "yes", "on"):
+            return 1
+        if lowered in ("false", "no", "off"):
+            return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
 def _recommended_direct_group_jobs(groups, num_threads, use_rust=False):
     """Return a CPU-aware batch count for samplesheet FASTQ groups.
 
@@ -423,12 +444,13 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
     embedded_two_pass = False
     if _config_bool(performance_opts.get("embedded_barcode_two_pass")):
         barcode_opts = config.get("barcodes") or {}
+        barcode_binning = _parse_barcode_binning(barcode_opts, default=0)
         if (
             mfs_accel_exec and use_rust_streaming
             and config.get("barcode_source") == "read_embedded_barcode"
             and config.get("sample", {}).get("sample_type", "").lower() in {"manual", "auto", "custom"}
             and barcode_opts.get("barcode_file")
-            and (barcode_opts.get("BarcodeBinning", 0) > 0 or barcode_opts.get("barcode_sharing"))
+            and (barcode_binning > 0 or barcode_opts.get("barcode_sharing"))
             and fq2_files and len(fq1_files) == len(fq2_files)
             and os.path.isfile(expect_id_barcode_file)
             and not _config_bool(performance_opts.get("stream_bc_correction"))
@@ -458,12 +480,16 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
         and not _config_bool(performance_opts.get("drop_unassigned_bc"))
     ):
         command = "fqfilter-stream" if use_rust_streaming and not direct_samplesheet_groups else "fqfilter"
-        help_output = subprocess.run(
-            [mfs_accel_exec, command, "--help"], capture_output=True, text=True, env=exec_env,
-        )
-        fixed_barcode_direct = (
-            help_output.returncode == 0 and "--split-fixed-barcodes" in help_output.stdout
-        )
+        try:
+            help_output = subprocess.run(
+                [mfs_accel_exec, command, "--help"], capture_output=True, text=True, env=exec_env,
+            )
+        except OSError as exc:
+            log_info(f"Unable to probe Rust {command} accelerator: {exc}")
+        else:
+            fixed_barcode_direct = (
+                help_output.returncode == 0 and "--split-fixed-barcodes" in help_output.stdout
+            )
 
     def fixed_outputs(suffixes, source):
         return [

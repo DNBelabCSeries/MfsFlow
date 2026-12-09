@@ -6,7 +6,7 @@ import sys
 from dataclasses import dataclass
 
 from mfsflow.path_layout import logs_dir, tmp_merge_dir
-from mfsflow.tool_runtime import persist_tool_paths, resolve_config_tool_paths
+from mfsflow.tool_runtime import bundled_tools_supported, persist_tool_paths, resolve_config_tool_paths
 
 __all__ = [
     "PipelineRuntime",
@@ -68,7 +68,7 @@ class PipelineRuntime:
         config.update(resolved_tools)
         exec_env = os.environ.copy()
         software_dir = os.path.join(toolkit_dir, "software")
-        if sys.platform.startswith("linux") and os.path.isdir(software_dir):
+        if bundled_tools_supported() and os.path.isdir(software_dir):
             exec_env["PATH"] = software_dir + os.pathsep + exec_env.get("PATH", "")
 
         out_dir = config["out_dir"]

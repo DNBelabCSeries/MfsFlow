@@ -87,12 +87,11 @@ def _cluster_umis_indexed(unique_umis, counts, threshold):
     if not unique_umis:
         return parent_map
 
-    umi_len = len(unique_umis[0])
     for parent in unique_umis:
         if parent in visited:
             continue
 
-        neighbors = _find_hamming_neighbors(parent, umi_len, threshold, umi_set, visited)
+        neighbors = _find_hamming_neighbors(parent, threshold, umi_set, visited)
         for neighbor in neighbors:
             if neighbor != parent:
                 parent_map[neighbor] = parent
@@ -101,14 +100,14 @@ def _cluster_umis_indexed(unique_umis, counts, threshold):
     return parent_map
 
 
-def _find_hamming_neighbors(umi, umi_len, threshold, umi_set, visited):
+def _find_hamming_neighbors(umi, threshold, umi_set, visited):
     """Find all present UMIs within the requested Hamming distance."""
     neighbors = set()
 
     chars = list(umi)
     bases = ("A", "C", "G", "T", "N")
     for distance in range(1, threshold + 1):
-        for positions in itertools.combinations(range(umi_len), distance):
+        for positions in itertools.combinations(range(len(umi)), distance):
             originals = [chars[pos] for pos in positions]
             replacements = [
                 [base for base in bases if base != original]

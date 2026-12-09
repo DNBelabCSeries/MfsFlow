@@ -90,7 +90,7 @@ def build_parser():
     )
     parser.add_argument(
         "--bam-sort-memory-mb", type=int, metavar="MB",
-        help="Memory in MiB per thread for the final coordinate sort",
+        help="Memory in MiB per thread for the final coordinate sort (default: auto from the job memory limit)",
     )
     parser.add_argument(
         "--stage",

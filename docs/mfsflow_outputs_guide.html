@@ -279,7 +279,7 @@
               <td class="py-2.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">NH</td>
               <td class="py-2.5 px-4 font-mono text-slate-500 whitespace-nowrap">i (Integer)</td>
               <td class="py-2.5 px-4 font-semibold text-slate-800 whitespace-nowrap">比对命中次数</td>
-              <td class="py-2.5 px-4 text-slate-700"><code>NH:i:1</code> 为全基因组唯一比对（Unique Mapping），多重比对被定量过滤。</td>
+              <td class="py-2.5 px-4 text-slate-700"><code>NH:i:1</code> 为全基因组唯一比对（Unique Mapping）；STAR 默认允许最多 50 个多重比对位点并输出 1 条主比对（<code>--outFilterMultimapNmax 50 --outSAMmultNmax 1</code>，与 zUMIs <code>primaryHit=yes</code> 一致），定量阶段不会按 <code>NH &gt; 1</code> 过滤该主比对。</td>
               <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">STAR 比对</td>
             </tr>
             <tr class="hover:bg-slate-50">

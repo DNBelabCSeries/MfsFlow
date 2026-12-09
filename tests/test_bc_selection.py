@@ -96,6 +96,20 @@ class BarcodeSelectionTests(unittest.TestCase):
             with open(out_file) as handle:
                 self.assertEqual(handle.read(), "barcode\treads\n")
 
+    @unittest.skipIf(pd is None, "pandas is not installed")
+    def test_parse_barcode_binning_handles_strings_none_and_booleans(self):
+        from mfsflow.scripts.barcode_detection import _parse_barcode_binning
+
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": "1"}), 1)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": "0"}), 0)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": None}), 0)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": True}), 1)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": False}), 0)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": "true"}), 1)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": "false"}), 0)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": "bad"}), 0)
+        self.assertEqual(_parse_barcode_binning({"BarcodeBinning": None}, default=1), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

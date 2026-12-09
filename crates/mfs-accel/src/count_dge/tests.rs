@@ -418,3 +418,150 @@ fn test_count_dge_ignores_empty_ur_for_umi_counts() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_count_dge_counts_r2_only_mapped_exon_and_intron() {
+    let dir = temp_dir("r2_only_mapped");
+    let umi_bam = dir.join("umi.Aligned.out.bam");
+    let exon_saf = dir.join("exon.saf");
+    let intron_saf = dir.join("intron.saf");
+    let gtf = dir.join("genes.gtf");
+    let out_bam = dir.join("final.bam");
+    let spec_path = dir.join("spec.json");
+
+    fs::write(
+        &gtf,
+        "chr1\tT\texon\t1\t100\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\"; gene_name \"GeneOne\";\n",
+    )
+    .unwrap();
+    fs::write(
+        &exon_saf,
+        "GeneID\tChr\tStart\tEnd\tStrand\nG1\tchr1\t1\t100\t+\n",
+    )
+    .unwrap();
+    fs::write(
+        &intron_saf,
+        "GeneID\tChr\tStart\tEnd\tStrand\nG1__INTRON__\tchr1\t120\t300\t+\n",
+    )
+    .unwrap();
+
+    let mut header = Header::new();
+    header.push_record(
+        HeaderRecord::new(b"SQ")
+            .push_tag(b"SN", "chr1")
+            .push_tag(b"LN", 1000),
+    );
+    {
+        let mut writer =
+            Writer::from_path(&umi_bam, &header, rust_htslib::bam::Format::Bam).unwrap();
+
+        let add_r2_only = |writer: &mut Writer, qname: &[u8], pos: i64, ur: &str| {
+            let mut r1 = Record::new();
+            r1.set(qname, None, b"ACGTACGTACGTACGTACGT", &[30; 20]);
+            r1.set_tid(0);
+            r1.set_pos(pos);
+            r1.set_flags(101); // 0x1 | 0x4 | 0x20 | 0x40
+            r1.push_aux(b"CB", Aux::String("A1")).unwrap();
+            r1.push_aux(b"UR", Aux::String(ur)).unwrap();
+            writer.write(&r1).unwrap();
+
+            let mut r2 = Record::new();
+            r2.set(
+                qname,
+                Some(&CigarString(vec![Cigar::Match(20)])),
+                b"ACGTACGTACGTACGTACGT",
+                &[30; 20],
+            );
+            r2.set_tid(0);
+            r2.set_pos(pos);
+            r2.set_flags(153); // 0x1 | 0x8 | 0x10 | 0x80
+            r2.push_aux(b"CB", Aux::String("A1")).unwrap();
+            r2.push_aux(b"UR", Aux::String(ur)).unwrap();
+            writer.write(&r2).unwrap();
+        };
+
+        add_r2_only(&mut writer, b"r2_exon", 20, "AAAA");
+        add_r2_only(&mut writer, b"r2_intron", 140, "CCCC");
+
+        for (flags, ur) in [(77, "GGGG"), (141, "GGGG")] {
+            let mut rec = Record::new();
+            rec.set(b"both_unmapped", None, b"ACGTACGTACGTACGTACGT", &[30; 20]);
+            rec.set_tid(-1);
+            rec.set_pos(-1);
+            rec.set_flags(flags);
+            rec.push_aux(b"CB", Aux::String("A1")).unwrap();
+            rec.push_aux(b"UR", Aux::String(ur)).unwrap();
+            writer.write(&rec).unwrap();
+        }
+    }
+
+    let spec = serde_json::json!({
+        "inputs": [{"bam": umi_bam, "source_label": "UMI", "strand_mode": 1, "coverage_sample_fraction": 1.0}],
+        "exon_saf": exon_saf,
+        "intron_saf": intron_saf,
+        "gtf": gtf,
+        "out_dir": dir,
+        "project": "proj",
+        "barcodes": ["A1"],
+        "genes": [["G1", "GeneOne"]],
+        "ham_dist": 1,
+        "count_introns": true,
+        "collect_global_umis": false,
+        "collect_coverage": true,
+        "coverage_sample_seed": 42,
+        "coverage_target_reads": 100,
+        "read_count_unit": "read_pairs",
+        "read_layout": "PE",
+        "out_bam": out_bam,
+        "sort_out_bam": false,
+        "threads": 1
+    });
+    fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+
+    run(CountDgeArgs { spec: spec_path }).unwrap();
+
+    let rs: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("stats/proj.read_stats.json")).unwrap())
+            .unwrap();
+    assert_eq!(rs["read_stats"]["A1"]["Exon"], 1);
+    assert_eq!(rs["read_stats"]["A1"]["Intron"], 1);
+    assert_eq!(rs["read_stats"]["A1"]["Unmapped"], 1);
+    assert_eq!(rs["read_stats"]["A1"]["UMI_Reads"], 3);
+
+    let cms: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("stats/proj.cell_matrix_stats.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cms["read"]["exon"]["A1"]["umis"], 1);
+    assert_eq!(cms["read"]["intron"]["A1"]["umis"], 1);
+    assert_eq!(cms["read"]["inex"]["A1"]["umis"], 2);
+    assert_eq!(cms["umi"]["exon"]["A1"]["umis"], 1);
+    assert_eq!(cms["umi"]["intron"]["A1"]["umis"], 1);
+    assert_eq!(cms["umi"]["inex"]["A1"]["umis"], 2);
+
+    assert_eq!(rs["coverage_umi_reads"], 0);
+
+    let mut reader = Reader::from_path(&out_bam).unwrap();
+    let recs: Vec<Record> = reader.records().map(|r| r.unwrap()).collect();
+    assert_eq!(recs.len(), 6);
+    for rec in &recs[0..2] {
+        assert_eq!(aux_str(rec, b"GX"), Some("G1"));
+        assert_eq!(aux_str(rec, b"RE"), Some("E"));
+        assert_eq!(aux_str(rec, b"GN"), Some("GeneOne"));
+        assert_eq!(aux_str(rec, b"UB"), Some("AAAA"));
+    }
+    for rec in &recs[2..4] {
+        assert_eq!(aux_str(rec, b"GX"), Some("G1"));
+        assert_eq!(aux_str(rec, b"RE"), Some("N"));
+        assert_eq!(aux_str(rec, b"GN"), Some("GeneOne"));
+        assert_eq!(aux_str(rec, b"UB"), Some("CCCC"));
+    }
+    for rec in &recs[4..6] {
+        assert_eq!(aux_str(rec, b"XS"), Some("Unassigned_Unmapped"));
+        assert_eq!(aux_str(rec, b"GX"), None);
+        assert_eq!(aux_str(rec, b"RE"), None);
+        assert_eq!(aux_str(rec, b"UB"), None);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -20,17 +20,6 @@ pub(super) struct FragAssignResult<'a> {
 }
 
 impl FragAssignResult<'_> {
-    pub(super) fn category_for(&self, record: &Record) -> &'static str {
-        if self.re_tag == Some("N") && record.is_unmapped() {
-            return if self.exon_status == "Unassigned_Ambiguity" {
-                "Ambiguity"
-            } else {
-                "Intergenic"
-            };
-        }
-        self.category
-    }
-
     fn unassigned(
         category: &'static str,
         re_tag: Option<&'static str>,

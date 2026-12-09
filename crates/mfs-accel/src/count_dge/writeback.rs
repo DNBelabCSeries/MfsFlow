@@ -96,24 +96,17 @@ impl WritebackTagger<'_> {
                     rec.push_aux(b"XN", Aux::I32(genes.split(',').count() as i32))?;
                 }
             }
-            let category = assigned.category_for(rec);
-            if category == assigned.category {
-                if let Some(gid) = primary_gid {
-                    set_string_tag(rec, b"GX", gid)?;
-                }
-                if let Some(re) = assigned.re_tag {
-                    set_string_tag(rec, b"RE", re)?;
-                }
-            } else if category == "Intergenic" {
-                set_string_tag(rec, b"RE", "I")?;
+            if let Some(gid) = primary_gid {
+                set_string_tag(rec, b"GX", gid)?;
+            }
+            if let Some(re) = assigned.re_tag {
+                set_string_tag(rec, b"RE", re)?;
             }
             if !input.source_label.is_empty() {
                 set_string_tag(rec, b"SR", &input.source_label)?;
             }
-            if category == assigned.category {
-                if let Some(gn) = gn_val {
-                    set_string_tag(rec, b"GN", gn)?;
-                }
+            if let Some(gn) = gn_val {
+                set_string_tag(rec, b"GN", gn)?;
             }
 
             let (final_umi, keep_ub) = resolve_ub_for_record(

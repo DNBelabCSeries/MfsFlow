@@ -7,7 +7,11 @@ from pathlib import Path
 from unittest import mock
 
 from mfsflow.runtime import PipelineRuntime
-from mfsflow.tool_runtime import ensure_executable_file, resolve_config_tool_paths
+from mfsflow.tool_runtime import (
+    ensure_executable_file,
+    resolve_config_tool_paths,
+    resolve_mfs_accel,
+)
 
 
 class ToolRuntimeTests(unittest.TestCase):
@@ -133,6 +137,45 @@ class ToolRuntimeTests(unittest.TestCase):
                 resolved = resolve_config_tool_paths({"samtools_exec": str(tool)}, tmpdir)
 
             self.assertEqual(resolved["samtools_exec"], "samtools")
+
+    def test_resolve_mfs_accel_forwards_tool_cache(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_accel = str(Path(tmpdir) / "mfs-accel")
+            Path(fake_accel).write_bytes(b"accel")
+            Path(fake_accel).chmod(0o755)
+            config = {
+                "toolkit_directory": tmpdir,
+                "performance_opts": {"tool_cache": "/tmp/custom-cache"},
+            }
+            with mock.patch("mfsflow.tool_runtime.bundled_tools_supported", return_value=True), \
+                 mock.patch("mfsflow.tool_runtime.resolve_bundled_tool", return_value=fake_accel) as mock_resolve:
+                resolved = resolve_mfs_accel(config)
+
+            self.assertEqual(resolved, fake_accel)
+            mock_resolve.assert_called_once_with("mfs-accel", tmpdir, cache_dir="/tmp/custom-cache")
+
+    def test_runtime_does_not_prepend_x86_software_dir_on_non_x86_linux(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            software = Path(tmpdir) / "software"
+            software.mkdir()
+            yaml_file = Path(tmpdir) / "run_config.yaml"
+            yaml_file.write_text("", encoding="utf-8")
+            config = {
+                "project": "P1",
+                "out_dir": os.path.join(tmpdir, "out"),
+                "num_threads": 1,
+                "which_Stage": "Filtering",
+                "toolkit_directory": tmpdir,
+            }
+            with mock.patch("mfsflow.runtime.sys.platform", "linux"), \
+                 mock.patch("mfsflow.tool_runtime.sys.platform", "linux"), \
+                 mock.patch("mfsflow.tool_runtime.platform.machine", return_value="aarch64"), \
+                 mock.patch("mfsflow.runtime.resolve_config_tool_paths", return_value={}), \
+                 mock.patch("mfsflow.runtime.persist_tool_paths"):
+                runtime = PipelineRuntime.from_config(config, str(yaml_file))
+
+            path_entries = runtime.exec_env.get("PATH", "").split(os.pathsep)
+            self.assertNotIn(str(software), path_entries)
 
 
 if __name__ == "__main__":

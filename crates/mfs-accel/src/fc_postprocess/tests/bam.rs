@@ -222,3 +222,96 @@ fn test_pe_stranded_intron_assigns_both_r1_and_r2() {
     assert_eq!(parsed["read_stats"]["A1"]["Ambiguity"], 1);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_pe_r1_unmapped_r2_mapped_intron_assigns_both_mates() {
+    let dir = temp_dir("pe_r2_only_intron");
+    let saf = dir.join("introns.saf");
+    let in_bam = dir.join("in.bam");
+    let out_bam = dir.join("out.bam");
+    let stats_out = dir.join("stats.json");
+
+    fs::write(
+        &saf,
+        "GeneID\tChr\tStart\tEnd\tStrand\nG1__INTRON__\tchr1\t100\t300\t+\n",
+    )
+    .unwrap();
+
+    let mut header = Header::new();
+    header.push_record(
+        HeaderRecord::new(b"SQ")
+            .push_tag(b"SN", "chr1")
+            .push_tag(b"LN", 1000),
+    );
+    {
+        let mut writer =
+            Writer::from_path(&in_bam, &header, rust_htslib::bam::Format::Bam).unwrap();
+
+        let write_r2_only_pair =
+            |writer: &mut Writer, qname: &[u8], r1_flags: u16, r2_flags: u16| {
+                let mut r1 = Record::new();
+                r1.set(qname, None, b"ACGTACGTACGTACGTACGT", &[30; 20]);
+                r1.set_tid(0);
+                r1.set_pos(140);
+                r1.set_flags(r1_flags);
+                r1.push_aux(b"XS", Aux::String("Unassigned_NoFeatures"))
+                    .unwrap();
+                r1.push_aux(b"CB", Aux::String("A1")).unwrap();
+                writer.write(&r1).unwrap();
+
+                let mut r2 = Record::new();
+                r2.set(
+                    qname,
+                    Some(&CigarString(vec![Cigar::Match(20)])),
+                    b"ACGTACGTACGTACGTACGT",
+                    &[30; 20],
+                );
+                r2.set_tid(0);
+                r2.set_pos(140);
+                r2.set_flags(r2_flags);
+                r2.push_aux(b"XS", Aux::String("Unassigned_NoFeatures"))
+                    .unwrap();
+                r2.push_aux(b"CB", Aux::String("A1")).unwrap();
+                writer.write(&r2).unwrap();
+            };
+
+        // R2 reverse (0x10) flips to '+' fragment strand -> matches G1__INTRON__ (+).
+        write_r2_only_pair(&mut writer, b"r2_intron", 101, 153);
+        // R2 forward flips to '-' fragment strand -> Intergenic.
+        write_r2_only_pair(&mut writer, b"r2_wrong_strand", 69, 137);
+    }
+
+    run(FcPostprocessArgs {
+        input: in_bam,
+        output: out_bam.clone(),
+        stats_out: stats_out.clone(),
+        source_label: "UMI".to_string(),
+        strand_mode: 1,
+        intron_saf: Some(saf),
+        gtf: None,
+        collect_coverage: false,
+        coverage_sample_fraction: 1.0,
+        coverage_sample_seed: 42,
+        threads: 1,
+    })
+    .unwrap();
+
+    let mut reader = Reader::from_path(&out_bam).unwrap();
+    let recs: Vec<Record> = reader.records().map(|r| r.unwrap()).collect();
+    assert_eq!(recs.len(), 4);
+    for rec in &recs[0..2] {
+        assert_eq!(aux_string(rec, b"GX").as_deref(), Some("G1"));
+        assert_eq!(aux_string(rec, b"RE").as_deref(), Some("N"));
+    }
+    for rec in &recs[2..4] {
+        assert!(rec.aux(b"GX").is_err());
+        assert_eq!(aux_string(rec, b"RE").as_deref(), Some("I"));
+    }
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&stats_out).unwrap()).unwrap();
+    assert_eq!(parsed["read_stats"]["A1"]["Intron"], 1);
+    assert_eq!(parsed["read_stats"]["A1"]["Intergenic"], 1);
+    assert_eq!(parsed["read_stats"]["A1"]["UMI_Reads"], 2);
+    let _ = fs::remove_dir_all(&dir);
+}

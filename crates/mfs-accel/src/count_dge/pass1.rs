@@ -126,7 +126,7 @@ pub(super) fn run_input_pass1(
             } else {
                 state.read_stats.entry(cb.to_string()).or_default()
             };
-            *entry.entry(assigned.category_for(rep)).or_insert(0) += 1;
+            *entry.entry(assigned.category).or_insert(0) += 1;
             if input.source_label == "UMI" {
                 *entry.entry("UMI_Reads").or_insert(0) += 1;
             } else if input.source_label == "Internal" {
@@ -147,7 +147,7 @@ pub(super) fn run_input_pass1(
             );
         }
 
-        if rep.is_unmapped() {
+        if records.iter().all(Record::is_unmapped) {
             return;
         }
         let Some(bc_idx) = cb_opt.and_then(|cb| bc_to_idx.get(cb).copied()) else {

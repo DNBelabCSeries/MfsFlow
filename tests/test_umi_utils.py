@@ -1,3 +1,4 @@
+from itertools import product
 import os
 import sys
 import unittest
@@ -6,6 +7,13 @@ from mfsflow.scripts.umi_utils import cluster_umis
 
 
 class UmiUtilsTests(unittest.TestCase):
+    def test_mixed_lengths_in_large_groups(self):
+        counts = {"".join(bases): 1 for bases in product("ACGT", repeat=4)}
+        counts.update({"AAAA": 10, "A": 1})
+        mapping = cluster_umis(counts, threshold=1)
+        self.assertEqual(mapping["A"], "A")
+        self.assertEqual(mapping["AAAT"], "AAAA")
+
     def test_threshold_zero_keeps_all_umis(self):
         self.assertEqual(
             cluster_umis({"AAAA": 5, "AAAT": 1}, threshold=0),

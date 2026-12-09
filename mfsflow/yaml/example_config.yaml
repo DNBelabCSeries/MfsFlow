@@ -98,7 +98,7 @@ performance_opts:
   disk_space_multiplier: 4.0
   max_dge_workers: ~ # Optional cap for DGE counting/UMI-clustering workers.
   bam_sort_threads: ~ # Optional cap for final BAM sort parallelism in fused count-dge.
-  bam_sort_memory_mb: ~ # Optional memory per sorting thread (MiB) for final BAM in fused count-dge.
+  bam_sort_memory_mb: ~ # MiB per sorting thread. Null uses half of the known job limit across all sort threads.
   samtools_view_threads: ~ # Optional number of extra BGZF workers sharing the Mapping thread budget.
   star_genome_load: NoSharedMemory # LoadAndKeep enables opt-in reuse of an eligible STAR index.
   mapping_timeout_sec: ~ # Optional timeout per mapping stream; unset means no timeout.

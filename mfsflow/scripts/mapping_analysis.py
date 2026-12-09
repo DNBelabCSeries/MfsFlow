@@ -22,6 +22,12 @@ try:
 except ImportError:
     from path_layout import barcode_dir, load_config, stats_dir
 
+def config_bool(value):
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+    return bool(value)
+
+
 def run_cmd(cmd, shell=True):
     print(f"Running: {cmd}")
     subprocess.check_call(cmd, shell=shell)
@@ -250,7 +256,7 @@ def setup_gtf(config, project, out_dir, samtools):
     star_index = config['reference'].get('STAR_index', '')
     if not additional_files:
         final_gtf = os.path.join(out_dir, f"{project}.final_annot.gtf")
-        if str(gtf).endswith(".gz"):
+        if str(gtf).lower().endswith(".gz"):
             with gzip.open(gtf, "rt") as infile, open(final_gtf, "w") as outfile:
                 shutil.copyfileobj(infile, outfile)
         else:
@@ -290,7 +296,7 @@ def setup_gtf(config, project, out_dir, samtools):
     final_gtf = os.path.join(out_dir, f"{project}.final_annot.gtf")
     with open(final_gtf, 'w') as outfile:
         # Cat original GTF
-        opener = gzip.open if str(gtf).endswith(".gz") else open
+        opener = gzip.open if str(gtf).lower().endswith(".gz") else open
         with opener(gtf, 'rt') as infile:
             shutil.copyfileobj(infile, outfile)
         # Cat additional
@@ -513,7 +519,7 @@ def main():
     index_has_sjdb = star_index_has_embedded_sjdb(star_index_params)
     performance_opts = config.get("performance_opts") or {}
     extra_params = config["reference"].get("additional_STAR_params") or ""
-    two_pass = bool(config["counting_opts"].get("twoPass", False))
+    two_pass = config_bool(config["counting_opts"].get("twoPass", False))
     try:
         star_params = mapping_star_parameters(
             extra_params, param_add_fa, performance_opts.get("star_genome_load"), index_has_sjdb, two_pass,
@@ -537,10 +543,7 @@ def main():
         os.path.basename(path).endswith(".raw.tagged.bam") for path in internal_bams
     )
     raw_drop_unassigned = (config.get('performance_opts', {}) or {}).get('drop_unassigned_bc', False)
-    if isinstance(raw_drop_unassigned, str):
-        drop_unassigned_bc = raw_drop_unassigned.strip().lower() in {"1", "true", "yes", "y", "on"}
-    else:
-        drop_unassigned_bc = bool(raw_drop_unassigned)
+    drop_unassigned_bc = config_bool(raw_drop_unassigned)
     unused_stats_out = os.path.join(stats_dir(out_dir), f"{project}.unused_bc_stats.json")
 
     length_started = time.perf_counter()

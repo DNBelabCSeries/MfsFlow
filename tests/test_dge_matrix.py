@@ -174,6 +174,77 @@ class DgeMatrixTests(unittest.TestCase):
         self.assertEqual(gene_order, ["REAL_ID", "G2"])
         self.assertEqual(gene_map, {"REAL_ID": "REAL_ID", "G2": "alpha; beta"})
 
+    def test_pass1_counts_r1_unmapped_with_mapped_mate_only(self):
+        from types import SimpleNamespace
+        from mfsflow.scripts.dge_analysis import Pass1Counts
+
+        def make_read(is_paired, is_read1, is_unmapped, mate_is_unmapped, re_tag, ur):
+            tags = {"CB": "A1", "GX": "G1", "RE": re_tag, "UR": ur}
+            return SimpleNamespace(
+                is_secondary=False,
+                is_supplementary=False,
+                is_paired=is_paired,
+                is_read1=is_read1,
+                is_unmapped=is_unmapped,
+                mate_is_unmapped=mate_is_unmapped,
+                get_tag=tags.__getitem__,
+            )
+
+        counts = Pass1Counts({"A1"}, {"G1"}, count_introns=True, collect_global_umis=True)
+        # Counted: PE R1 unmapped with mapped mate (exon & intron)
+        counts.add(make_read(True, True, True, False, "E", "AAAA"))
+        counts.add(make_read(True, True, True, False, "N", "CCCC"))
+        # Skipped: PE both unmapped, PE R2, SE unmapped
+        counts.add(make_read(True, True, True, True, "E", "GGGG"))
+        counts.add(make_read(True, False, False, True, "E", "TTTT"))
+        counts.add(make_read(False, False, True, False, "E", "ACGT"))
+
+        read_counts, umi_counts, global_umis = counts.result()
+        self.assertEqual(read_counts["exon"]["A1"]["G1"], 1)
+        self.assertEqual(read_counts["intron"]["A1"]["G1"], 1)
+        self.assertEqual(dict(umi_counts["exon"]["A1"]["G1"]), {"AAAA": 1})
+        self.assertEqual(dict(umi_counts["intron"]["A1"]["G1"]), {"CCCC": 1})
+        self.assertEqual(dict(global_umis["A1"]), {"AAAA": 1, "CCCC": 1})
+
+    def test_count_worker_fetches_unplaced_unmapped_records(self):
+        from types import SimpleNamespace
+        from mfsflow.scripts import dge_analysis as dge
+
+        def make_read(is_unmapped, mate_is_unmapped, ur):
+            tags = {"CB": "A1", "GX": "G1", "RE": "E", "UR": ur}
+            return SimpleNamespace(
+                is_secondary=False,
+                is_supplementary=False,
+                is_paired=True,
+                is_read1=True,
+                is_unmapped=is_unmapped,
+                mate_is_unmapped=mate_is_unmapped,
+                get_tag=tags.__getitem__,
+            )
+
+        fake_bam = mock.MagicMock()
+        fake_bam.__enter__.return_value = fake_bam
+        fake_bam.fetch.side_effect = lambda ref: (
+            [make_read(False, False, "ACGT")]
+            if ref == "chr1"
+            else [make_read(True, False, "AACC"), make_read(True, True, "GGGG")]
+        )
+        fake_pysam = SimpleNamespace(AlignmentFile=mock.Mock(return_value=fake_bam))
+
+        with mock.patch.dict("sys.modules", {"pysam": fake_pysam}), \
+             mock.patch("mfsflow.scripts.dge_analysis.pysam", fake_pysam, create=True):
+            read_counts, umi_counts, global_umis = dge.count_worker(
+                ("in.bam", ["chr1", "__UNMAPPED__"], {"A1"}, {"G1"}, True, True)
+            )
+
+        self.assertEqual(
+            [call.args[0] for call in fake_bam.fetch.call_args_list],
+            ["chr1", "*"],
+        )
+        self.assertEqual(read_counts["exon"]["A1"]["G1"], 2)
+        self.assertEqual(dict(umi_counts["exon"]["A1"]["G1"]), {"ACGT": 1, "AACC": 1})
+        self.assertEqual(dict(global_umis["A1"]), {"ACGT": 1, "AACC": 1})
+
 
 if __name__ == "__main__":
     unittest.main()
