@@ -1,15 +1,19 @@
 use std::time::Instant;
 
 use anyhow::Result;
+use rayon::prelude::*;
 use rust_htslib::bam::Record;
 use rustc_hash::FxHashMap;
 
 use crate::dge::UmiKey;
 use crate::fc_postprocess::{
-    aux_str, should_sample_for_coverage, update_coverage_from_bins, GeneBodyModels, IntronChromBins,
+    aux_str, fill_alignment_blocks_0based, should_sample_for_coverage, update_coverage_from_bins,
+    GeneBodyModels, IntronChromBins,
 };
 
-use super::fragment::{assign_fragment, for_each_fragment, pick_representative_idx};
+use super::fragment::{
+    assign_fragment, for_each_fragment_batch, pick_representative_idx, FragAssignResult,
+};
 use super::{CountDgeSpec, InputBamSpec};
 
 pub(super) struct Coverage {
@@ -30,7 +34,6 @@ impl Coverage {
     pub(super) fn observe(
         &mut self,
         record: &Record,
-        blocks: &[(i64, i64)],
         prefix: &[u8],
         by_tid: &[Option<FxHashMap<i64, Vec<usize>>>],
         models: &GeneBodyModels,
@@ -42,8 +45,11 @@ impl Coverage {
             return;
         }
         if let Some(Some(chrom_bins)) = by_tid.get(record.tid() as usize) {
-            scratch.clear();
-            scratch.extend(blocks.iter().map(|&(start, end)| (start + 1, end + 1)));
+            fill_alignment_blocks_0based(record, scratch);
+            for (start, end) in scratch.iter_mut() {
+                *start += 1;
+                *end += 1;
+            }
             if update_coverage_from_bins(chrom_bins, scratch, &models.models, &mut self.bins) {
                 self.reads += 1;
             }
@@ -92,13 +98,12 @@ pub(super) fn run_input_pass1(
     };
 
     let cov_prefix = format!("{}|{}|", spec.coverage_sample_seed, input.source_label);
-    let mut blocks_per_rec: Vec<Vec<(i64, i64)>> = Vec::with_capacity(2);
     let mut cov_blocks: Vec<(i64, i64)> = Vec::with_capacity(16);
 
     let paired_end = spec.read_layout.eq_ignore_ascii_case("PE");
     let mut mapped_reads = 0;
     let started = Instant::now();
-    let peak_pending = for_each_fragment(&input.bam, io_threads, paired_end, false, |records| {
+    let mut accumulate = |records: &[Record], assigned: Option<(usize, FragAssignResult<'_>)>| {
         if spec.defer_coverage_sampling {
             // Match the former samtools view -c -F 2308 [-f 64].
             // The iterator has already excluded nonprimary records.
@@ -109,20 +114,9 @@ pub(super) fn run_input_pass1(
                 })
                 .count() as u64;
         }
-        let Some(rep_idx) = pick_representative_idx(records) else {
-            return Ok(());
+        let Some((rep_idx, assigned)) = assigned else {
+            return;
         };
-        let assigned = assign_fragment(
-            records,
-            &mut blocks_per_rec,
-            exon_by_tid,
-            intron_by_tid,
-            input.strand_mode,
-            &spec.read_layout,
-            spec.count_introns,
-            spec.fraction_overlap,
-            spec.allow_multi_overlap,
-        );
 
         let rep = &records[rep_idx];
         let cb_opt = aux_str(rep, b"CB").filter(|s| !s.is_empty());
@@ -146,7 +140,6 @@ pub(super) fn run_input_pass1(
         if spec.collect_coverage && !spec.defer_coverage_sampling {
             state.coverage.observe(
                 rep,
-                &blocks_per_rec[rep_idx],
                 cov_prefix.as_bytes(),
                 cov_by_tid,
                 gene_models,
@@ -155,10 +148,10 @@ pub(super) fn run_input_pass1(
         }
 
         if rep.is_unmapped() {
-            return Ok(());
+            return;
         }
         let Some(bc_idx) = cb_opt.and_then(|cb| bc_to_idx.get(cb).copied()) else {
-            return Ok(());
+            return;
         };
 
         let umi_key = aux_str(rep, b"UR")
@@ -176,19 +169,19 @@ pub(super) fn run_input_pass1(
         }
 
         let Some(gid) = assigned.gene_id.as_deref() else {
-            return Ok(());
+            return;
         };
         let primary_gid = gid.split(',').next().unwrap_or(gid);
         let Some(&gene_idx) = gene_to_idx.get(primary_gid) else {
-            return Ok(());
+            return;
         };
         let is_intron = match assigned.re_tag {
             Some("N") => true,
             Some("E") => false,
-            _ => return Ok(()),
+            _ => return,
         };
         if !spec.count_introns && is_intron {
-            return Ok(());
+            return;
         }
 
         let read_target = if is_intron {
@@ -216,9 +209,36 @@ pub(super) fn run_input_pass1(
                 .entry(u)
                 .or_insert(0) += 1;
         }
+    };
 
-        Ok(())
-    })?;
+    let peak_pending =
+        for_each_fragment_batch(&input.bam, io_threads, paired_end, false, 4096, |batch| {
+            // Keep coverage and count accumulation in original fragment order
+            // while distributing the most expensive interval lookups.
+            let assignments: Vec<_> = batch
+                .par_iter()
+                .map_init(Vec::new, |blocks, records| {
+                    pick_representative_idx(records).map(|rep_idx| {
+                        let assignment = assign_fragment(
+                            records,
+                            blocks,
+                            exon_by_tid,
+                            intron_by_tid,
+                            input.strand_mode,
+                            &spec.read_layout,
+                            spec.count_introns,
+                            spec.fraction_overlap,
+                            spec.allow_multi_overlap,
+                        );
+                        (rep_idx, assignment)
+                    })
+                })
+                .collect();
+            for (records, assignment) in batch.iter().zip(assignments) {
+                accumulate(records, assignment);
+            }
+            Ok(())
+        })?;
 
     if spec.defer_coverage_sampling {
         state.coverage.fraction = coverage_fraction(mapped_reads, spec.coverage_target_reads);

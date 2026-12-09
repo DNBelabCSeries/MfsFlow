@@ -12,7 +12,7 @@
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/lishuangshuang0616/MfsFlow.git
+git clone https://github.com/DNBelabCSeries/MfsFlow.git
 cd MfsFlow
 
 # 2. Install dependencies
@@ -25,7 +25,7 @@ pip install .
 mfsflow --help
 ```
 
-**Note**: MfsFlow bundles Linux bioinformatics tools (STAR, Samtools, Pigz, Seqkit, FeatureCounts) in `mfsflow/software/` and prepends them automatically on Linux. On macOS, install compatible versions of these tools separately and ensure they are available on `PATH`; the bundled Linux executables are not used.
+**Note**: MfsFlow bundles Linux bioinformatics tools (`STAR`, `samtools`, `pigz`, `seqkit`, `featureCounts`, and `mfs-accel`) in `mfsflow/software/` and prepends them automatically on Linux. On macOS, install compatible versions of these tools separately and ensure they are available on `PATH`; the bundled Linux executables are not used.
 
 For production runs, use Linux. macOS is suitable for development and tests
 when the external tools and their native dependencies are installed.
@@ -53,6 +53,7 @@ pip install -r requirements.txt
 - numpy >=1.20, pandas >=1.3, scipy >=1.7 (computation)
 - matplotlib >=3.5 (plotting)
 - anndata >=0.8, h5py >=3.1 (HDF5 support)
+- Pillow >=9.0 (image/report asset handling)
 
 ### 2. Install MfsFlow
 
@@ -126,4 +127,4 @@ pip install -e .
 ## Getting Help
 
 - Check [Troubleshooting Guide](troubleshooting.md)
-- Open an issue on GitHub: https://github.com/lishuangshuang0616/MfsFlow/issues
+- Open an issue on GitHub: https://github.com/DNBelabCSeries/MfsFlow/issues

@@ -27,7 +27,7 @@ MATRIX_TYPES = (
 )
 
 
-def export_h5ad(out_dir, project, config=None, main_matrix="inex.umi"):
+def export_h5ad(out_dir, project, config=None, main_matrix="inex.umi", *, fused_introns=None):
     try:
         import anndata as ad
         import pandas as pd
@@ -43,6 +43,8 @@ def export_h5ad(out_dir, project, config=None, main_matrix="inex.umi"):
     barcodes = None
 
     for matrix_type in MATRIX_TYPES:
+        if fused_introns is False and not matrix_type.startswith("exon."):
+            continue
         matrix_dir = os.path.join(expression_output_dir, f"{project}.{matrix_type}")
         if not _matrix_dir_exists(matrix_dir):
             continue
@@ -97,7 +99,8 @@ def export_h5ad(out_dir, project, config=None, main_matrix="inex.umi"):
     )
     os.close(fd)
     try:
-        adata.write_h5ad(temporary_path, compression="gzip")
+        # Keep gzip compatibility while reducing compression CPU for sparse matrices.
+        adata.write_h5ad(temporary_path, compression="gzip", compression_opts=1)
         os.replace(temporary_path, out_path)
     finally:
         if os.path.exists(temporary_path):

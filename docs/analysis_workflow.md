@@ -87,7 +87,7 @@ flowchart TD
     N3 --> S4[Validate Summarising artifacts<br/>write manifest + success marker]
     S4 --> R[Generate HTML report]
 
-    R --> R1[Select auto or manual template]
+    R --> R1[Select auto or manual template<br/>custom uses auto for 384-well IDs]
     R1 --> R2[Embed QC, configured parameters and actual Counting backend]
     R2 --> R3[Export deliverables, run manifest and diagnostics to outs/]
 
@@ -192,7 +192,7 @@ The statistics stage reads the Counting QC outputs and reuses the per-well matri
 
 ### 7. HTML report
 
-The CLI generates the report after the pipeline stages complete. The report selects the manual or auto template and embeds data for:
+The CLI generates the report after the pipeline stages complete. The report selects the manual or auto template (`--expectBarcode` outputs `<project>_custom_barcode_report.html`, and automatically switches to the 384-well plate `auto` template when all custom `wellID`s follow unique 384-well coordinates such as `A1–P24` or `P1A1–P1P24`) and embeds data for:
 
 - overview metrics;
 - plate/well maps;

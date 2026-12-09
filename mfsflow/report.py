@@ -1212,6 +1212,9 @@ def _build_config_summary_html(config, counting_execution=None):
     performance_rows = [
         ("Fused Counting requested", _config_bool(performance.get("fused_counting_dge"), default=True), {}),
         ("Streaming BC correction", performance.get("stream_bc_correction"), {}),
+        ("Embedded barcode two-pass requested", performance.get("embedded_barcode_two_pass"), {}),
+        ("Mapping samtools BGZF workers requested", performance.get("samtools_view_threads"), {}),
+        ("STAR shared index mode", performance.get("star_genome_load"), {}),
         (
             "Parallel counting post-process",
             performance.get("parallel_counting_postprocess"),
@@ -1229,7 +1232,7 @@ def _build_config_summary_html(config, counting_execution=None):
     bam_sort = execution.get("bam_sort")
     if isinstance(bam_sort, dict):
         performance_rows.extend([
-            ("BAM sort threads used", bam_sort.get("threads"), {}),
+            ("BAM sort extra threads used", bam_sort.get("threads"), {}),
             ("BAM sort memory used (MiB per thread)",
              bam_sort.get("memory_mb_per_thread") or "samtools default", {}),
         ])

@@ -420,6 +420,31 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
 
     performance_opts = config.get("performance_opts") or {}
     expect_id_barcode_file = os.path.join(config_dir(out_dir), "expect_id_barcode.tsv")
+    embedded_two_pass = False
+    if _config_bool(performance_opts.get("embedded_barcode_two_pass")):
+        barcode_opts = config.get("barcodes") or {}
+        if (
+            mfs_accel_exec and use_rust_streaming
+            and config.get("barcode_source") == "read_embedded_barcode"
+            and config.get("sample", {}).get("sample_type", "").lower() in {"manual", "auto", "custom"}
+            and barcode_opts.get("barcode_file")
+            and (barcode_opts.get("BarcodeBinning", 0) > 0 or barcode_opts.get("barcode_sharing"))
+            and fq2_files and len(fq1_files) == len(fq2_files)
+            and os.path.isfile(expect_id_barcode_file)
+            and not _config_bool(performance_opts.get("stream_bc_correction"))
+            and not _config_bool(performance_opts.get("drop_unassigned_bc"))
+        ):
+            try:
+                help_output = subprocess.run(
+                    [mfs_accel_exec, "fqfilter-stream", "--help"],
+                    capture_output=True, text=True, env=exec_env,
+                )
+            except OSError as exc:
+                log_info(f"Unable to probe Rust fqfilter-stream accelerator: {exc}")
+            else:
+                embedded_two_pass = help_output.returncode == 0 and "stats_only" in help_output.stdout
+        if not embedded_two_pass:
+            log_info("Embedded barcode two-pass mode unavailable for this configuration; using the existing BAM path.")
     fixed_barcode_direct = False
     if (
         mfs_accel_exec
@@ -454,6 +479,19 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
             "out_internal_bams": fixed_outputs(suffixes, "internal"),
         }
 
+    def run_stream_filter(spec, split_barcodes):
+        command = [mfs_accel_exec, "fqfilter-stream"]
+        if split_barcodes:
+            command.append("--split-fixed-barcodes")
+        spec_path = os.path.join(tmp_merge_path, f"{project}.fqfilter_stream_spec.json")
+        try:
+            with open(spec_path, "w", encoding="utf-8") as handle:
+                json.dump(spec, handle)
+            run_stage_cmd(command + ["--spec", spec_path], "fqfilter-stream")
+        finally:
+            if os.path.exists(spec_path):
+                os.remove(spec_path)
+
     if fixed_barcode_direct:
         # Samplesheet FASTQ groups always contain both mates. There is no
         # raw BAM for the legacy read-layout probe below.
@@ -480,11 +518,15 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
     elif mfs_accel_exec and use_rust_streaming:
         stream_shards = max(1, min(64, max(1, num_threads)))
         chunk_suffixes = [f".part_{idx:03d}" for idx in range(1, stream_shards + 1)]
-        log_info(
-            f"Rust streaming FASTQ mode ({mfs_accel_exec}): skipping split_fastq, "
-            f"streaming directly into {len(chunk_suffixes)} BAM shard(s)"
-        )
-        with timer.section("Filtering: Rust fqfilter-stream", f"shards={len(chunk_suffixes)};threads={num_threads}"):
+        if embedded_two_pass:
+            log_info("Embedded barcode two-pass mode: counting barcodes and Q30 without writing raw BAM.")
+        else:
+            log_info(
+                f"Rust streaming FASTQ mode ({mfs_accel_exec}): skipping split_fastq, "
+                f"streaming directly into {len(chunk_suffixes)} BAM shard(s)"
+            )
+        section = "Filtering: embedded barcode stats-only" if embedded_two_pass else "Filtering: Rust fqfilter-stream"
+        with timer.section(section, f"shards={len(chunk_suffixes)};threads={num_threads}"):
             stream_spec = _build_rust_streaming_fqfilter_spec(
                 config,
                 chunk_suffixes,
@@ -492,18 +534,13 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                 project,
                 num_threads,
             )
-            stream_command = [mfs_accel_exec, "fqfilter-stream"]
-            if fixed_barcode_direct:
+            if embedded_two_pass:
+                run_stream_filter({**stream_spec, "stats_only": True, "out_bams": []}, False)
+            elif fixed_barcode_direct:
                 enable_fixed_outputs(stream_spec, chunk_suffixes, "out_bams")
-                stream_command.append("--split-fixed-barcodes")
-            stream_spec_path = os.path.join(tmp_merge_path, f"{project}.fqfilter_stream_spec.json")
-            try:
-                with open(stream_spec_path, "w", encoding="utf-8") as handle:
-                    json.dump(stream_spec, handle)
-                run_stage_cmd(stream_command + ["--spec", stream_spec_path], "fqfilter-stream")
-            finally:
-                if os.path.exists(stream_spec_path):
-                    os.remove(stream_spec_path)
+                run_stream_filter(stream_spec, True)
+            else:
+                run_stream_filter(stream_spec, False)
         ran_streaming_filter = True
     else:
         with timer.section("Filtering: split FASTQ", f"parts={split_parts};lines_per_chunk={lines_per_chunk};threads={num_threads}"):
@@ -630,7 +667,21 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
         run_stage_cmd([python_exec, resolve_script("barcode_detection.py"), yaml_file], "BCdetection")
         bc_bin_for_correction = bc_bin_table
 
-    if fixed_barcode_direct:
+    if embedded_two_pass:
+        if not os.path.isfile(bc_bin_for_correction):
+            raise FileNotFoundError(f"Expected barcode correction table not found: {bc_bin_for_correction}")
+        if config.get("read_layout") != "PE":
+            config["read_layout"] = "PE"
+            persist_run_config(config, yaml_file)
+        correction_spec = _build_rust_streaming_fqfilter_spec(
+            config, chunk_suffixes, tmp_merge_path, project, num_threads,
+        )
+        enable_fixed_outputs(correction_spec, chunk_suffixes, "out_bams")
+        correction_spec["fixed_barcode_split"]["binmap"] = bc_bin_for_correction
+        with timer.section("Filtering: embedded barcode direct BAM", f"shards={len(chunk_suffixes)}"):
+            run_stream_filter(correction_spec, True)
+
+    if fixed_barcode_direct or embedded_two_pass:
         umi_chunks = fixed_outputs(chunk_suffixes, "umi")
         int_chunks = fixed_outputs(chunk_suffixes, "internal")
         for path in umi_chunks + int_chunks:

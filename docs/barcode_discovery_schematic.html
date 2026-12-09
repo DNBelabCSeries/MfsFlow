@@ -56,9 +56,9 @@
       <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold border border-blue-200 mb-1">
         <span>✨ 零配置自适应机制</span>
       </div>
-      <h1 class="text-3xl font-extrabold text-slate-800 tracking-tight">智能版型自发现（Barcode Auto-Discovery）原理</h1>
+      <h1 class="text-3xl font-extrabold text-slate-800 tracking-tight">智能板型自发现（Barcode Auto-Discovery）原理</h1>
       <p class="text-sm text-slate-500 max-w-4xl mx-auto">
-        无需人工指定测序使用了哪块 96 孔板，算法通过实测条形码特征与预设板库进行特征打分，秒级锁定准确板型并开启分析。
+        无需人工指定测序使用了哪块 384 孔板，算法通过实测条形码特征与预设板库进行特征打分，秒级锁定准确板型并开启分析。
       </p>
     </div>
 
@@ -95,13 +95,13 @@
             <span class="text-2xl">📚</span>
           </div>
           <h3 class="text-base font-bold text-slate-800 mb-1">预设板库容错比对</h3>
-          <p class="text-xs text-amber-600 font-medium mb-3">与标准 96 孔板白名单比对</p>
+          <p class="text-xs text-amber-600 font-medium mb-3">与标准 384 孔板白名单比对</p>
           <div class="bg-slate-50 rounded-xl p-3 text-xs text-slate-600 space-y-1.5 border border-slate-100">
             <div class="font-semibold text-slate-700 flex items-center gap-1.5">
               <span>🎯 匹配模式：</span>
               <span class="text-emerald-700 font-medium">双层哈希直查</span>
             </div>
-            <p>与内置标准板（Plate 1, Plate 2... 各 96 孔序列）进行比对：</p>
+            <p>与内置标准板（Plate 1–Plate 12，各 384 孔序列）进行比对：</p>
             <ul class="list-disc pl-4 text-[11px] text-slate-500 space-y-0.5">
               <li><strong>Hamming = 0</strong>：完全一致（精准命中）</li>
               <li><strong>Hamming = 1</strong>：允许 1 个碱基测序错配</li>
@@ -134,7 +134,7 @@
               <span class="text-xs">🧫</span>
               <div>
                 <strong class="text-slate-700 font-medium">维度 B (广度)：</strong>
-                <p class="text-[11px] text-slate-500">该板 96 个孔命中了几个？（防单孔假阳性）</p>
+                <p class="text-[11px] text-slate-500">该板 384 个孔命中了几个？（防单孔假阳性）</p>
               </div>
             </div>
           </div>
@@ -188,7 +188,7 @@
               <th class="py-2.5 px-3">候选板号</th>
               <th class="py-2.5 px-3">匹配 Reads 数</th>
               <th class="py-2.5 px-3">占比 (相对第一名)</th>
-              <th class="py-2.5 px-3">命中孔数 (共96孔)</th>
+              <th class="py-2.5 px-3">命中孔数 (共384孔)</th>
               <th class="py-2.5 px-3">判定门槛符合度</th>
               <th class="py-2.5 px-3">最终判决</th>
             </tr>
@@ -198,7 +198,7 @@
               <td class="py-3 px-3 font-bold text-slate-800">Plate 1 (主力板)</td>
               <td class="py-3 px-3 font-medium text-emerald-700">10,000,000</td>
               <td class="py-3 px-3">100% (最高)</td>
-              <td class="py-3 px-3 font-semibold text-slate-700">95 / 96 孔</td>
+              <td class="py-3 px-3 font-semibold text-slate-700">378 / 384 孔</td>
               <td class="py-3 px-3 text-emerald-600 font-medium">✅ 孔数&ge;2 且 Reads&ge;20%</td>
               <td class="py-3 px-3">
                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
@@ -210,7 +210,7 @@
               <td class="py-3 px-3 font-bold text-slate-800">Plate 2 (混样板)</td>
               <td class="py-3 px-3 font-medium text-emerald-700">3,200,000</td>
               <td class="py-3 px-3">32% (&gt;20%)</td>
-              <td class="py-3 px-3 font-semibold text-slate-700">92 / 96 孔</td>
+              <td class="py-3 px-3 font-semibold text-slate-700">368 / 384 孔</td>
               <td class="py-3 px-3 text-emerald-600 font-medium">✅ 孔数&ge;2 且 Reads&ge;20%</td>
               <td class="py-3 px-3">
                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
@@ -222,7 +222,7 @@
               <td class="py-3 px-3 font-bold text-slate-800">Plate 3 (微量串孔/噪音)</td>
               <td class="py-3 px-3 font-medium text-rose-600">18,000</td>
               <td class="py-3 px-3">0.18% (&lt;20%)</td>
-              <td class="py-3 px-3 font-semibold text-slate-700">1 / 96 孔</td>
+              <td class="py-3 px-3 font-semibold text-slate-700">1 / 384 孔</td>
               <td class="py-3 px-3 text-rose-600 font-medium">❌ 孔数&lt;2 且 占比远低于20%</td>
               <td class="py-3 px-3">
                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800">

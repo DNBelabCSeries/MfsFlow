@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -14,6 +14,38 @@ use crate::fc_postprocess::{GeneBodyModels, IntronChromBins};
 use super::pass1::Coverage;
 use super::writeback::WritebackTagger;
 use super::CountDgeSpec;
+
+fn bai_path(bam: &Path) -> PathBuf {
+    let mut path = bam.as_os_str().to_os_string();
+    path.push(".bai");
+    PathBuf::from(path)
+}
+
+struct StagedBam {
+    bam: PathBuf,
+    bai: PathBuf,
+}
+
+impl Drop for StagedBam {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.bam);
+        let _ = fs::remove_file(&self.bai);
+    }
+}
+
+fn sort_supports_write_index(samtools: &str) -> bool {
+    // Some samtools versions print sort help to stderr and exit nonzero.
+    Command::new(samtools)
+        .args(["sort", "--help"])
+        .output()
+        .is_ok_and(|help| {
+            [&help.stdout, &help.stderr].iter().any(|stream| {
+                String::from_utf8_lossy(stream)
+                    .split_ascii_whitespace()
+                    .any(|arg| arg == "--write-index")
+            })
+        })
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_final_tagged_bam(
@@ -41,13 +73,50 @@ pub(super) fn write_final_tagged_bam(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("out");
-    let staged_out = out_dir.join(format!(".{base_name}.{token}.tmp.bam"));
+    let staged_bam = out_dir.join(format!(".{base_name}.{token}.tmp.bam"));
+    let staged = StagedBam {
+        bai: bai_path(&staged_bam),
+        bam: staged_bam,
+    };
     let sort_tmp_prefix = scratch_dir.join(format!(".{base_name}.{token}.sort"));
 
+    let sort_threads = if spec.sort_out_bam {
+        // samtools -@ specifies threads in addition to its main thread.
+        spec.bam_sort_threads.map_or_else(
+            || (threads / 2).min(threads.saturating_sub(2)),
+            |configured| configured.get().min(threads),
+        )
+    } else {
+        0
+    };
+    let pipe_threads = if spec.sort_out_bam {
+        sort_threads + 1
+    } else {
+        0
+    };
+    let free_threads = threads.saturating_sub(1 + pipe_threads);
+    let reader_workers = (free_threads / 4).saturating_sub(1);
+    let reader_cost = reader_workers + usize::from(reader_workers > 0);
+    let compression_workers = if spec.sort_out_bam {
+        0
+    } else {
+        (free_threads / 3).saturating_sub(1)
+    };
+    let compression_cost = compression_workers + usize::from(compression_workers > 0);
+    let tag_workers = free_threads.saturating_sub(reader_cost + compression_cost);
+    let tag_pool = (tag_workers > 1)
+        .then(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(tag_workers)
+                .build()
+        })
+        .transpose()?;
+    eprintln!(
+        "count-dge pass 2: {} tag worker(s), {reader_workers} input BGZF worker(s)",
+        tag_workers.max(1)
+    );
+    let write_index = spec.sort_out_bam && sort_supports_write_index(&spec.samtools_exec);
     let mut sort_child = if spec.sort_out_bam {
-        let sort_threads = spec
-            .bam_sort_threads
-            .map_or(threads, |configured| configured.get().min(threads));
         let mut command = Command::new(&spec.samtools_exec);
         command.args(["sort", "-@"]).arg(sort_threads.to_string());
         if let Some(memory_mb) = spec.bam_sort_memory_mb {
@@ -58,13 +127,23 @@ pub(super) fn write_final_tagged_bam(
             spec.bam_sort_memory_mb
                 .map_or_else(|| "samtools default".to_owned(), |mb| format!("{mb} MiB"))
         );
+        let mut sort_output = staged.bam.as_os_str().to_os_string();
+        if write_index {
+            command.arg("--write-index");
+            // samtools defaults to CSI when the index name is omitted.
+            sort_output.push("##idx##");
+            sort_output.push(&staged.bai);
+            eprintln!("count-dge BAM sort: writing BAI inline");
+        } else {
+            eprintln!("count-dge BAM sort: separate BAI indexing (samtools lacks --write-index)");
+        }
         let child = command
             .arg("-l")
             .arg("2")
             .arg("-T")
             .arg(&sort_tmp_prefix)
             .arg("-o")
-            .arg(&staged_out)
+            .arg(sort_output)
             .arg("-")
             .stdin(Stdio::piped())
             .spawn()
@@ -88,20 +167,15 @@ pub(super) fn write_final_tagged_bam(
             let _ = w.set_compression_level(CompressionLevel::Uncompressed);
             w
         } else {
-            let mut w = Writer::from_path(&staged_out, header, rust_htslib::bam::Format::Bam)
-                .with_context(|| format!("Failed to open output BAM {}", staged_out.display()))?;
-            if threads > 1 {
-                let _ = w.set_threads(threads);
+            let mut w = Writer::from_path(&staged.bam, header, rust_htslib::bam::Format::Bam)
+                .with_context(|| format!("Failed to open output BAM {}", staged.bam.display()))?;
+            if compression_workers > 0 {
+                w.set_threads(compression_workers)?;
             }
             let _ = w.set_compression_level(CompressionLevel::Level(2));
             w
         };
 
-        let io_threads = if spec.sort_out_bam {
-            (threads / 4).max(1)
-        } else {
-            threads.max(1)
-        };
         let tagger = WritebackTagger {
             spec,
             exon_by_tid,
@@ -114,7 +188,14 @@ pub(super) fn write_final_tagged_bam(
             gene_models,
         };
         for (input, coverage) in spec.inputs.iter().zip(coverage) {
-            tagger.write_source(input, &mut writer, io_threads, coverage, profile_writeback)?;
+            tagger.write_source(
+                input,
+                &mut writer,
+                reader_workers,
+                tag_pool.as_ref(),
+                coverage,
+                profile_writeback,
+            )?;
         }
         drop(writer);
         Ok(())
@@ -126,32 +207,26 @@ pub(super) fn write_final_tagged_bam(
         let status = child
             .wait()
             .with_context(|| format!("Failed waiting for {} sort", spec.samtools_exec))?;
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&staged_out);
-            return Err(err);
-        }
+        write_res?;
         if !status.success() {
-            let _ = fs::remove_file(&staged_out);
             bail!("{} sort failed with status {status}", spec.samtools_exec);
         }
         eprintln!(
             "count-dge sort drain: {:.2}s",
             started.elapsed().as_secs_f64()
         );
-    } else if let Err(err) = write_res {
-        let _ = fs::remove_file(&staged_out);
-        return Err(err);
+    } else {
+        write_res?;
     }
 
-    fs::rename(&staged_out, out_bam)?;
-
-    if spec.sort_out_bam {
+    if spec.sort_out_bam && !write_index {
         let started = Instant::now();
         let status = Command::new(&spec.samtools_exec)
             .arg("index")
             .arg("-@")
             .arg(threads.max(1).to_string())
-            .arg(out_bam)
+            .arg(&staged.bam)
+            .arg(&staged.bai)
             .status()
             .with_context(|| format!("Failed to execute {} index", spec.samtools_exec))?;
         if !status.success() {
@@ -161,6 +236,23 @@ pub(super) fn write_final_tagged_bam(
             "count-dge final BAM index: {:.2}s",
             started.elapsed().as_secs_f64()
         );
+    }
+
+    if spec.sort_out_bam {
+        let index = fs::metadata(&staged.bai)
+            .with_context(|| format!("Missing BAM index {}", staged.bai.display()))?;
+        if !index.is_file() || index.len() == 0 {
+            bail!("Empty or invalid BAM index {}", staged.bai.display());
+        }
+        let final_bai = bai_path(out_bam);
+        fs::rename(&staged.bai, &final_bai)?;
+        if let Err(err) = fs::rename(&staged.bam, out_bam) {
+            let _ = fs::remove_file(&final_bai);
+            return Err(err)
+                .with_context(|| format!("Failed to publish BAM {}", out_bam.display()));
+        }
+    } else {
+        fs::rename(&staged.bam, out_bam)?;
     }
 
     Ok(())

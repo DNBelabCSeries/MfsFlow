@@ -33,7 +33,7 @@ use read_stats::write_read_stats;
 
 #[derive(Args, Debug, Clone)]
 pub struct CountDgeArgs {
-    /// JSON spec for STAR BAMs, annotations, and outputs (supports defer_coverage_sampling, reference_dictionary_validation, and bam_sort_memory_mb/bam_sort_threads)
+    /// JSON spec for STAR BAMs and outputs (supports ordered_parallel_counting, defer_coverage_sampling, reference_dictionary_validation, and bam_sort_memory_mb/bam_sort_threads)
     #[arg(long)]
     pub spec: PathBuf,
 }
@@ -53,6 +53,8 @@ struct CountDgeSpec {
     exon_saf: PathBuf,
     intron_saf: Option<PathBuf>,
     gtf: Option<PathBuf>,
+    #[serde(default)]
+    gene_names_in_spec: bool,
     out_dir: PathBuf,
     project: String,
     barcodes: Vec<String>,
@@ -129,7 +131,15 @@ pub fn run(args: CountDgeArgs) -> Result<()> {
         .build()
         .context("Failed to create rayon thread pool")?;
 
-    let (gene_map, gene_models) = if let Some(ref gtf_path) = spec.gtf {
+    let (gene_map, gene_models) = if spec.gene_names_in_spec && !spec.collect_coverage {
+        (
+            spec.genes
+                .iter()
+                .map(|[id, name]| (id.clone(), name.clone()))
+                .collect(),
+            GeneBodyModels::default(),
+        )
+    } else if let Some(ref gtf_path) = spec.gtf {
         load_gtf_data(gtf_path, spec.collect_coverage)?
     } else {
         (FxHashMap::default(), GeneBodyModels::default())
@@ -177,25 +187,47 @@ pub fn run(args: CountDgeArgs) -> Result<()> {
         .map(|(i, g)| (g[0].clone(), i))
         .collect();
 
-    let io_threads_per_input = (threads / spec.inputs.len().max(1)).max(1);
-    let pass1_states: Vec<InputPass1State> = pool.install(|| {
-        spec.inputs
-            .par_iter()
-            .map(|input| {
-                run_input_pass1(
-                    input,
-                    &spec,
-                    &exon_by_tid,
-                    &intron_by_tid,
-                    &cov_by_tid,
-                    &gene_models,
-                    &bc_to_idx,
-                    &gene_to_idx,
-                    io_threads_per_input,
-                )
-            })
-            .collect::<Result<Vec<InputPass1State>>>()
-    })?;
+    let io_threads_per_input = (threads / 4 / spec.inputs.len()).saturating_sub(1);
+    let pass1_threads = if io_threads_per_input > 0 {
+        threads - spec.inputs.len() * (io_threads_per_input + 1)
+    } else {
+        threads
+    };
+    let pass1_pool = (pass1_threads != threads)
+        .then(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(pass1_threads)
+                .build()
+        })
+        .transpose()?;
+    let pass1_started = std::time::Instant::now();
+    eprintln!(
+        "count-dge pass 1: {pass1_threads} compute worker(s), {io_threads_per_input} BGZF worker(s) per input"
+    );
+    let pass1_states: Vec<InputPass1State> =
+        pass1_pool.as_ref().unwrap_or(&pool).install(|| {
+            spec.inputs
+                .par_iter()
+                .map(|input| {
+                    run_input_pass1(
+                        input,
+                        &spec,
+                        &exon_by_tid,
+                        &intron_by_tid,
+                        &cov_by_tid,
+                        &gene_models,
+                        &bc_to_idx,
+                        &gene_to_idx,
+                        io_threads_per_input,
+                    )
+                })
+                .collect::<Result<Vec<InputPass1State>>>()
+        })?;
+    drop(pass1_pool);
+    eprintln!(
+        "count-dge pass 1 total: {:.2}s",
+        pass1_started.elapsed().as_secs_f64()
+    );
 
     let MergedCounts {
         total_read_stats,

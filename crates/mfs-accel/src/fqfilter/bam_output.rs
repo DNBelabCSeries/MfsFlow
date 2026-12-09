@@ -21,13 +21,17 @@ pub(super) fn fixed_barcode_corrector(
             if split.out_internal_bams.len() != shards {
                 bail!("Fixed-barcode split requires one Internal BAM per UMI BAM");
             }
-            if groups
-                .iter()
-                .any(|group| group.fixed_bc.as_deref().unwrap_or("").is_empty())
+            if split.binmap.is_none()
+                && groups
+                    .iter()
+                    .any(|group| group.fixed_bc.as_deref().unwrap_or("").is_empty())
             {
                 bail!("Fixed-barcode split requires a samplesheet barcode for every FASTQ group");
             }
-            Ok(Some(BarcodeCorrector::new(None, Some(&split.idmap))?))
+            Ok(Some(BarcodeCorrector::new(
+                split.binmap.as_deref(),
+                Some(&split.idmap),
+            )?))
         }
         _ => bail!("Fixed-barcode split requires both --split-fixed-barcodes and its output spec"),
     }

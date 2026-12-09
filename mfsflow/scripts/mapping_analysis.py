@@ -206,7 +206,7 @@ def build_star_misc_base(
     samtools,
     samtools_threads=1,
 ):
-    samtools_threads = max(1, int(samtools_threads))
+    samtools_threads = max(0, int(samtools_threads))
     misc_parts = [
         "--genomeDir", star_index,
         "--runThreadN", str(num_threads),
@@ -414,6 +414,38 @@ def build_mapping_producer(
     # serializing every record through Python a second time.
     return [samtools, "cat", "-o", "-"] + bam_files, "samtools cat"
 
+def mapping_thread_budget(num_threads, configured_view_threads=None):
+    total = max(1, int(num_threads))
+    if configured_view_threads is None:
+        return total, max(1, min(4, total // 4))
+    try:
+        requested = int(str(configured_view_threads))
+    except ValueError as exc:
+        raise ValueError("performance_opts.samtools_view_threads must be a nonnegative integer") from exc
+    if requested < 0:
+        raise ValueError("performance_opts.samtools_view_threads must be a nonnegative integer")
+    # samtools -@ counts only background BGZF workers.
+    view_workers = min(requested, max(0, total - 2))
+    return max(1, total - view_workers - 1), view_workers
+
+
+def mapping_star_parameters(extra_params, additional_fasta, shared_load, index_has_sjdb, two_pass):
+    params = [*shlex.split(extra_params), *shlex.split(additional_fasta)]
+    if shared_load in (None, "", "NoSharedMemory"):
+        return params
+    if shared_load != "LoadAndKeep":
+        raise ValueError("performance_opts.star_genome_load must be NoSharedMemory or LoadAndKeep")
+    option_names = {arg.partition("=")[0] for arg in params if arg.startswith("--")}
+    if "--genomeLoad" in option_names:
+        raise ValueError("Set STAR genome loading in one place: performance_opts.star_genome_load or additional_STAR_params")
+    if (
+        not index_has_sjdb or two_pass or additional_fasta
+        or {"--sjdbGTFfile", "--sjdbFileChrStartEnd", "--twopassMode", "--genomeFastaFiles"}.intersection(option_names)
+    ):
+        raise ValueError("STAR LoadAndKeep requires an index with embedded junctions, single-pass mapping, and no added reference sequences or junctions")
+    return [*params, "--genomeLoad", "LoadAndKeep"]
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -479,6 +511,18 @@ def main():
     final_gtf, param_add_fa = setup_gtf(config, project, out_dir, samtools)
     star_index_params = read_star_index_params(star_index)
     index_has_sjdb = star_index_has_embedded_sjdb(star_index_params)
+    performance_opts = config.get("performance_opts") or {}
+    extra_params = config["reference"].get("additional_STAR_params") or ""
+    two_pass = bool(config["counting_opts"].get("twoPass", False))
+    try:
+        star_params = mapping_star_parameters(
+            extra_params, param_add_fa, performance_opts.get("star_genome_load"), index_has_sjdb, two_pass,
+        )
+        star_threads, samtools_view_threads = mapping_thread_budget(
+            num_threads, performance_opts.get("samtools_view_threads"),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Define paths for corrector
     corrector_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stream_corrector.py")
@@ -533,10 +577,9 @@ def main():
         print("Detected STAR index without embedded sjdb annotation; enabling on-the-fly --sjdbGTFfile injection.")
 
     # 4. Resource Allocation
-    print(f"Allocating {num_threads} threads for sequential execution.")
-    samtools_view_threads = max(1, min(4, num_threads // 4))
+    print(f"Mapping thread budget: STAR - {star_threads}, samtools view extra BGZF workers - {samtools_view_threads}.")
 
-    raw_mapping_timeout = (config.get('performance_opts', {}) or {}).get('mapping_timeout_sec')
+    raw_mapping_timeout = performance_opts.get('mapping_timeout_sec')
     if raw_mapping_timeout in (None, "", 0, "0"):
         mapping_timeout = None
     else:
@@ -554,10 +597,6 @@ def main():
     # 5. Build STAR Commands
     read_layout = config.get('read_layout', 'SE')
     
-    extra_params = config['reference'].get('additional_STAR_params', '') or ""
-    
-    two_pass = bool(config['counting_opts'].get('twoPass', False))
-
     # Run UMI
     if umi_bams:
         prefix_umi = os.path.join(out_dir, f"{project}.filtered.tagged.umi.")
@@ -578,7 +617,7 @@ def main():
         # --readFilesIn /dev/stdin
         misc_base = build_star_misc_base(
             star_index,
-            num_threads,
+            star_threads,
             read_layout,
             index_has_sjdb,
             final_gtf,
@@ -589,7 +628,7 @@ def main():
         cmd_umi = build_star_command(
             star_exec,
             misc_base,
-            [*shlex.split(extra_params), *shlex.split(param_add_fa)],
+            star_params,
             two_pass,
             prefix_umi,
         )
@@ -623,7 +662,7 @@ def main():
         # STAR Command
         misc_base = build_star_misc_base(
             star_index,
-            num_threads,
+            star_threads,
             read_layout,
             index_has_sjdb,
             final_gtf,
@@ -634,7 +673,7 @@ def main():
         cmd_int = build_star_command(
             star_exec,
             misc_base,
-            [*shlex.split(extra_params), *shlex.split(param_add_fa)],
+            star_params,
             two_pass,
             prefix_int,
         )

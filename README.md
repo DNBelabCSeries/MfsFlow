@@ -5,9 +5,9 @@
 ## 🌟 Features
 
 - **End-to-End Pipeline**: Complete workflow including filtering, mapping, counting, and statistical analysis
-- **Dual Report Modes**: Automatic and manual report generation for different analysis scenarios
-- **Flexible Barcode Modes**: Support for plate-based, manual, and discovery barcode modes
-- **Efficient Processing**: Streamed BAM I/O between stages, single-pass FASTQ splitting, and in-stream barcode correction
+- **Dual & Custom Plate Reports**: Automatic 384-well plate and manual report layouts (plate-formatted `--expectBarcode` tables automatically render with the 384-well plate heatmap)
+- **Flexible Barcode Modes**: Support for plate-based, manual, custom, and discovery barcode modes
+- **Rust-Accelerated Processing**: Streaming FASTQ filtering (`mfs-accel fqfilter-stream`), in-stream/parallel barcode correction, and fused Counting + DGE (`mfs-accel count-dge`)
 - **Detailed Reporting**: Comprehensive HTML reports with interactive plots and QC metrics
 - **MEX & H5AD Output**: Standard MEX format and AnnData (H5AD) for seamless downstream analysis
 
@@ -20,15 +20,15 @@ Ensure you have the following installed on your system:
 - **Linux** environment (recommended and supported for production; macOS requires compatible external bioinformatics tools)
 
 ### Bundled Tools
-MfsFlow comes with bundled bioinformatics tools in the `software/` directory:
+MfsFlow comes with bundled bioinformatics tools in the `mfsflow/software/` directory:
 - **STAR**: For genome alignment
 - **Samtools**: For BAM file manipulation
 - **Pigz**: For parallel gzip compression
 - **Seqkit**: For FASTQ manipulation
-- **FeatureCounts** (from Subread): For read counting
-- **mfs-accel**: Rust accelerator built from the same checkout for the CI-tested Linux x86_64 wheel
+- **FeatureCounts** (from Subread): Fallback read counting
+- **mfs-accel**: Statically linked Linux x86_64 Rust accelerator bundled under `mfsflow/software/mfs-accel` (accelerates Filtering, Counting, and DGE by default)
 
-The pipeline automatically resolves these tools from the `software/` directory on Linux systems. No manual installation required.
+The pipeline automatically resolves these tools from the `mfsflow/software/` directory on Linux systems. No manual installation required.
 On macOS, install compatible native versions of these tools separately and make
 them available on `PATH`.
 
@@ -77,7 +77,7 @@ pip install .
 This will install the `mfsflow` command-line tool.
 
 ### 4. Set Up External Tools
-On **Linux**, the bundled tools under `software/` are prepended to `PATH` automatically — no manual installation is needed. 
+On **Linux**, the bundled tools under `mfsflow/software/` are prepended to `PATH` automatically — no manual installation is needed.
 
 Reference databases can be built with STAR directly, or prepared from compatible
 DNBelab C Series (`dnbc4tools`) and Cell Ranger references. The expected layout is
@@ -88,10 +88,10 @@ DNBelab C Series (`dnbc4tools`) and Cell Ranger references. The expected layout 
 
 ### Basic Usage
 
-Run the analysis pipeline with command-line parameters:
+Run the analysis pipeline with the installed `mfsflow` CLI:
 
 ```bash
-python3 run_analysis_pipeline.py \
+mfsflow \
   --fastqs /path/to/fastq_dir \
   --genomeDir /path/to/reference \
   --sample SAMPLE_NAME \
@@ -99,10 +99,10 @@ python3 run_analysis_pipeline.py \
   --threads 20
 ```
 
-Or use the installed CLI:
+Or use the legacy compatibility launcher from a source checkout:
 
 ```bash
-mfsflow \
+python3 run_analysis_pipeline.py \
   --fastqs /path/to/fastq_dir \
   --genomeDir /path/to/reference \
   --sample SAMPLE_NAME \
@@ -172,8 +172,9 @@ output_directory/
 │   ├── intermediate/       # Temporary BAM and split FASTQ working files
 │   └── *.bam              # Final UB-corrected sorted BAM
 └── outs/                   # Final reports and customer-facing outputs
-    ├── <project>_auto_plate_report.html  # Automatic report
-    ├── <project>_manual_report.html      # Manual report
+    ├── <project>_auto_plate_report.html      # Automatic plate report
+    ├── <project>_manual_report.html          # Manual report
+    ├── <project>_custom_barcode_report.html  # Custom barcode report (auto-uses 384-well plate layout when wellIDs match A1–P24 / P1A1–P1P24)
     ├── expression/         # H5AD and MEX matrices
     ├── stats/              # QC tables and plots
     ├── bam/                # Final UB-corrected BAM and index
@@ -186,12 +187,12 @@ output_directory/
 
 | Directory / File | Description | Downstream Usage |
 | :--- | :--- | :--- |
-| `expression/<project>.h5ad` | Standard AnnData object with counts (`exon`, `intron`, `inex` layers) and cell metadata | Scanpy (`sc.read_h5ad`), Seurat (via `anndata` / `SeuratDisk`) |
-| `expression/<project>.*.umi/` | 10x-compatible MEX sparse matrices (`matrix.mtx.gz`, `features.tsv.gz`, `barcodes.tsv.gz`) | Seurat (`Read10X`), Cell Ranger tools |
-| `bam/*.bam` & `*.bai` | Final coordinate-sorted, indexed BAM with `CB`, `UB`, `GX`, `GE`, `GI` tags | IGV visualization, isoform reconstruction, custom pileups |
-| `<project>_*_report.html` | Standalone interactive HTML report with plate layouts, QC metrics, and saturation curves | Browser inspection, project delivery |
-| `stats/` | TSV tables and charts covering Q30 scores, cell yield, mapping rates, and sequencing saturation | Downstream QC and meta-analysis |
-| `run_manifest.json` | Execution summary, artifact manifest, and MD5 checksums | Provenance and data integrity audits |
+| `expression/<project>.h5ad` | Standard AnnData object (`X` defaults to `inex_umi`; `layers` include `exon_umi`, `intron_umi`, `inex_umi`, `exon_read`, `intron_read`, `inex_read`) and cell/gene metadata | Scanpy (`sc.read_h5ad`), Seurat (via `anndata` / `SeuratDisk`) |
+| `expression/<project>.*.{umi,read}/` | 6 10x-compatible MEX sparse matrices (`exon`/`intron`/`inex` × `umi`/`read`, each with `matrix.mtx.gz`, `features.tsv.gz`, `barcodes.tsv.gz`) | Seurat (`Read10X`), Cell Ranger tools |
+| `bam/*.bam` & `*.bai` | Final coordinate-sorted, indexed BAM with `CB`, `UB`, `GX`, `GN`, `RE`, `SR` tags (plus `XS`, `XT`, `XN` exon assignment tags) | IGV visualization, isoform reconstruction, custom pileups |
+| `<project>_*_report.html` | Standalone interactive HTML report (`auto_plate_report`, `manual_report`, or `custom_barcode_report`) with plate/sample layouts, QC metrics, and saturation curves | Browser inspection, project delivery |
+| `stats/` | TSV tables, JSON summaries, and PDF charts covering Q30 scores, cell yield, mapping rates, gene-body coverage, and sequencing saturation | Downstream QC and meta-analysis |
+| `run_manifest.json` | Execution summary, Counting backend metadata, artifact manifest, and SHA-256 checksums (for files up to 64 MiB) | Provenance and data integrity audits |
 
 
 MfsFlow supports resuming interrupted runs from intermediate stages. After a run
@@ -270,4 +271,4 @@ For questions, bug reports, or feature requests, please open an issue on GitHub.
 ---
 
 **Version**: 1.0.0  
-**Last Updated**: 2026-07-01
+**Last Updated**: 2026-12-08

@@ -224,3 +224,41 @@ pub(super) fn pick_representative_idx(records: &[Record]) -> Option<usize> {
         .iter()
         .position(|r| !r.is_paired() || r.is_first_in_template())
 }
+
+pub(super) fn for_each_fragment_batch(
+    bam_path: &Path,
+    io_threads: usize,
+    paired_end: bool,
+    retain_nonprimary: bool,
+    batch_size: usize,
+    mut on_batch: impl FnMut(&mut [Vec<Record>]) -> Result<()>,
+) -> Result<usize> {
+    let mut batch = Vec::<Vec<Record>>::with_capacity(batch_size);
+    let mut used = 0;
+    let peak_pending = for_each_fragment(
+        bam_path,
+        io_threads,
+        paired_end,
+        retain_nonprimary,
+        |records| {
+            if used == batch.len() {
+                batch.push(Vec::new());
+            }
+            let slot = &mut batch[used];
+            slot.resize_with(records.len(), Record::new);
+            for (dest, record) in slot.iter_mut().zip(records) {
+                std::mem::swap(dest, record);
+            }
+            used += 1;
+            if used == batch_size {
+                on_batch(&mut batch)?;
+                used = 0;
+            }
+            Ok(())
+        },
+    )?;
+    if used > 0 {
+        on_batch(&mut batch[..used])?;
+    }
+    Ok(peak_pending)
+}

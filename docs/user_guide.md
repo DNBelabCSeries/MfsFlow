@@ -23,7 +23,8 @@ FASTQ Files → Filtering → Mapping → Counting → Summarising → Reports
 - Quality control of reads based on Phred scores
 - Barcode and UMI extraction
 - Read filtering based on quality cutoffs
-- FASTQ splitting for parallel processing
+- Parallel streaming via Rust `mfs-accel fqfilter-stream` (bypasses `seqkit split2` when supported) or chunked FASTQ splitting
+- Direct corrected UMI/Internal BAM output for eligible fixed-barcode samplesheets
 
 ### Stage 2: Mapping
 - STAR alignment to reference genome
@@ -148,6 +149,11 @@ mfsflow \
 | `--manual` | No | Use the built-in manual barcode list for comma-separated sample IDs, e.g. `"20,21,22"` (mutually exclusive with `--plate`, `--expectBarcode`) |
 | `--expectBarcode` | No | Use a custom 3-column barcode TSV (mutually exclusive with `--plate`, `--manual`) |
 | `--samplesheet` | Conditional | Required for equal-length R1/R2 data; CSV columns are `read1,read2,barcode`. Do not use it when R2 contains the embedded 20-base barcode |
+| `--embedded-barcode-two-pass` | No | Read eligible embedded-barcode FASTQs twice in `fqfilter-stream` to skip writing `raw.tagged.bam` |
+| `--samtools-view-threads` | No | Extra `samtools view` BGZF workers in the STAR input pipe (shares the Mapping thread budget) |
+| `--star-genome-load` | No | STAR genome loading mode (`NoSharedMemory` or `LoadAndKeep`; `LoadAndKeep` requires an index with embedded junctions, single-pass mapping, and no added FASTA/GTF; shared-node users should run `STAR --genomeDir <star_index> --genomeLoad Remove` afterward to free shared memory) |
+| `--bam-sort-threads` | No | Caps the final coordinate sort parallelism in fused Counting |
+| `--bam-sort-memory-mb` | No | Memory in MiB per thread for the final coordinate sort in fused Counting |
 
 When none of `--plate`, `--manual`, or `--expectBarcode` is specified, the pipeline automatically runs barcode discovery mode, inferring the barcode set from observed reads.
 
@@ -325,23 +331,29 @@ of requiring you to guess the plate/manual ID upfront.
 
 ## Interpreting Reports
 
-MfsFlow generates two types of HTML reports:
+MfsFlow generates HTML reports tailored to the active barcode mode:
 
 ### 1. Automatic Report (`<project>_auto_plate_report.html`)
 
-- Overview statistics
-- Read distribution plots
-- QC metrics
-- Suitable for quick quality assessment
+- Overview statistics and Plate Overview
+- 384-well plate spatial QC heatmap
+- Read distribution plots and QC metrics
+- Suitable for plate-based runs (`--plate`, or `discover` resolving to auto)
 
 ### 2. Manual Report (`<project>_manual_report.html`)
 
-- Detailed per-well statistics
+- Per-sample overview statistics
 - UMI-based vs read-based statistics
 - Per-well QC distribution
 - Saturation curves
 - Gene body coverage plots
-- Suitable for in-depth analysis
+- Suitable for `--manual` runs (or `discover` resolving to manual)
+
+### 3. Custom Barcode Report (`<project>_custom_barcode_report.html`)
+
+- Generated for `--expectBarcode` (`custom`) runs
+- Automatically renders the **384-well plate heatmap and Plate Overview** when all `wellID` entries follow unique 384-well coordinates (`A1–P24` or `P1A1–P1P24`)
+- Otherwise renders the per-sample summary layout without plate heatmaps
 
 ### Key Metrics
 
@@ -406,8 +418,8 @@ Example (Python/Scanpy):
 ```python
 import scanpy as sc
 
-# Load the h5ad file
-adata = sc.read_h5ad("output/XPRESS_PROCESSING/expression/SAMPLE.h5ad")
+# Load the h5ad file (exported under outs/expression/, with a working copy under XPRESS_PROCESSING/expression/)
+adata = sc.read_h5ad("output/outs/expression/SAMPLE.h5ad")
 
 # Basic QC
 sc.pp.calculate_qc_metrics(adata)

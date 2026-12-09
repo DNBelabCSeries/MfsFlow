@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 try:
     from mfsflow.path_layout import expression_dir, load_config
@@ -21,7 +22,6 @@ from mfsflow.scripts.dge_analysis import (
     _as_bool,
     export_h5ad,
     load_barcodes,
-    load_genes_from_gtf,
 )
 from mfsflow.scripts.run_featurecounts import (
     _load_prefiltered_unused_bc_reads,
@@ -71,6 +71,7 @@ def build_fused_count_dge_spec(
     extension_length = int(reference_opts.get("extension_length", 0))
     buffer_length = int(reference_opts.get("buffer_length", extension_length // 2))
 
+    gene_names = {}
     parse_gtf_and_create_saf(
         gtf_file,
         saf_prefix,
@@ -78,6 +79,7 @@ def build_fused_count_dge_spec(
         exon_extension=exon_extension_flag,
         extension_length=extension_length,
         buffer_length=buffer_length,
+        all_gene_names=gene_names,
     )
     saf_paths = saf_paths_from_prefix(saf_prefix)
 
@@ -130,8 +132,7 @@ def build_fused_count_dge_spec(
 
     barcode_list, _ = load_barcodes(out_dir, project)
     barcodes = [b.strip() for b in barcode_list if b and b.strip()]
-    gene_ids, gene_names = load_genes_from_gtf(gtf_file)
-    genes = [[gid, gene_names.get(gid, gid)] for gid in gene_ids]
+    genes = list(map(list, gene_names.items()))
 
     ham_dist = int(counting_opts.get("Ham_Dist", 0))
     count_introns = bool(counting_opts.get("introns", True))
@@ -145,6 +146,7 @@ def build_fused_count_dge_spec(
         "exon_saf": saf_paths["exon"],
         "intron_saf": saf_paths["intron"] if count_introns else None,
         "gtf": gtf_file if os.path.exists(gtf_file) else None,
+        "gene_names_in_spec": True,
         "out_dir": out_dir,
         "project": project,
         "barcodes": barcodes,
@@ -234,8 +236,9 @@ def main():
 
     if _as_bool(config.get("make_h5ad", True), default=True):
         print("Exporting combined H5AD...", flush=True)
-        h5ad_path = export_h5ad(out_dir, project, config=config)
-        print(f"H5AD written: {h5ad_path}", flush=True)
+        started = time.perf_counter()
+        h5ad_path = export_h5ad(out_dir, project, config=config, fused_introns=spec["count_introns"])
+        print(f"H5AD written in {time.perf_counter() - started:.2f}s: {h5ad_path}", flush=True)
 
     print("Fused Rust Counting + DGE finished successfully.")
 

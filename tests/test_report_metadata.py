@@ -92,7 +92,7 @@ class ReportMetadataTests(unittest.TestCase):
             report = generate_multi_report("sample", str(outdir), config)
             html = report.read_text()
             for label in ("Rust (mfs-accel count-dge)", "BAM sort thread cap configured",
-                          "BAM sort threads used", "samtools default", "25%", "Pass 2 profiling requested"):
+                          "BAM sort extra threads used", "samtools default", "25%", "Pass 2 profiling requested"):
                 self.assertIn(label, html)
             outs = root / "outs"
             recorded_execution = json.loads((outs / "run_manifest.json").read_text())["counting_execution"]

@@ -1,6 +1,101 @@
 use super::*;
 
 #[test]
+fn embedded_barcode_stats_and_direct_write_match_raw_bam_route() {
+    use crate::correct_bc::{self, CorrectBcArgs};
+    use serde_json::json;
+
+    let dir = temp_dir("embedded_barcode_two_pass");
+    let r1 = dir.join("r1.fq");
+    let r2 = dir.join("r2.fq");
+    let mut first = String::new();
+    let mut second = String::new();
+    for (i, bc) in ["AAAT", "CCCT", "GGGG"].into_iter().enumerate() {
+        first.push_str(&format!("@r{i}/1\nACGTTTAAAACGT\n+\nIIIIIIIIIIIII\n"));
+        second.push_str(&format!("@r{i}/2\nACGT{bc}\n+\nIIIIIIII\n"));
+    }
+    fs::write(&r1, first).unwrap();
+    fs::write(&r2, second).unwrap();
+    let idmap = dir.join("id.tsv");
+    let binmap = dir.join("bin.csv");
+    fs::write(&idmap, "wellID\tUMI\tInternal\nA1\tAAAA\tCCCC\n").unwrap();
+    fs::write(
+        &binmap,
+        "falseBC,hamming,trueBC,n\nAAAT,1,AAAA,1\nCCCT,1,CCCC,1\n",
+    )
+    .unwrap();
+    let spec_path = dir.join("spec.json");
+    let raw = dir.join("raw.bam");
+    let mut spec = json!({
+        "groups": [{"files": [r1, r2]}],
+        "base_definitions": [{"UMI": [[1,4]], "cDNA": [[5,13]]}, {"BC": [[4,8]], "cDNA": [[0,4]]}],
+        "patterns": [null, null], "bc_filter": [4,5], "umi_filter": [3,5],
+        "out_bams": [raw], "out_bc_stats": dir.join("stats.bc"), "out_q30_stats": dir.join("stats.q30"),
+        "stats_only": true, "threads": 4
+    });
+    let run_spec = |spec: &serde_json::Value, split_fixed_barcodes| {
+        fs::write(&spec_path, spec.to_string()).unwrap();
+        run_stream(FqfilterStreamArgs {
+            spec: spec_path.clone(),
+            split_fixed_barcodes,
+        })
+        .unwrap();
+    };
+    run_spec(&spec, false);
+    assert!(!raw.exists());
+    spec["stats_only"] = json!(false);
+    spec["out_bc_stats"] = json!(dir.join("raw.bc"));
+    spec["out_q30_stats"] = json!(dir.join("raw.q30"));
+    run_spec(&spec, false);
+    assert_eq!(
+        fs::read(dir.join("stats.q30")).unwrap(),
+        fs::read(dir.join("raw.q30")).unwrap()
+    );
+    let barcodes = |file| {
+        fs::read_to_string(dir.join(file))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(barcodes("stats.bc"), barcodes("raw.bc"));
+
+    let legacy_umi = dir.join("legacy.umi.bam");
+    let legacy_internal = dir.join("legacy.internal.bam");
+    correct_bc::run(CorrectBcArgs {
+        input: raw,
+        out_umi: legacy_umi.clone(),
+        out_internal: legacy_internal.clone(),
+        binmap: binmap.clone(),
+        idmap: Some(idmap.clone()),
+        drop_unassigned: false,
+        unused_stats_out: None,
+        threads: 1,
+    })
+    .unwrap();
+    let direct_umi = dir.join("direct.umi.bam");
+    let direct_internal = dir.join("direct.internal.bam");
+    spec["out_bams"] = json!([direct_umi]);
+    spec["fixed_barcode_split"] = json!({
+        "idmap": idmap, "binmap": binmap, "out_internal_bams": [direct_internal],
+    });
+    run_spec(&spec, true);
+    let read_all = |bam| {
+        Reader::from_path(bam)
+            .unwrap()
+            .records()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    let umi = read_all(legacy_umi);
+    let internal = read_all(legacy_internal);
+    assert_eq!((umi.len(), internal.len()), (4, 2));
+    assert_eq!(read_all(direct_umi), umi);
+    assert_eq!(read_all(direct_internal), internal);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn fixed_barcodes_match_raw_bam_correction() {
     use crate::correct_bc::{self, CorrectBcArgs};
     use serde_json::json;

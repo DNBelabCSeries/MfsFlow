@@ -73,6 +73,26 @@ def build_parser():
         help="Writable temporary root for chunk BAM/FASTQ files, e.g. /dev/shm",
     )
     parser.add_argument(
+        "--embedded-barcode-two-pass", action="store_true", default=None,
+        help="Read eligible embedded-barcode FASTQs twice to avoid writing raw BAM",
+    )
+    parser.add_argument(
+        "--samtools-view-threads", type=int, metavar="N",
+        help="Extra BAM decode workers in the STAR input pipe, sharing the Mapping thread budget",
+    )
+    parser.add_argument(
+        "--star-genome-load", choices=("NoSharedMemory", "LoadAndKeep"),
+        help="STAR genome loading mode (shared memory requires an eligible index)",
+    )
+    parser.add_argument(
+        "--bam-sort-threads", type=int, metavar="N",
+        help="Additional threads for the final coordinate sort",
+    )
+    parser.add_argument(
+        "--bam-sort-memory-mb", type=int, metavar="MB",
+        help="Memory in MiB per thread for the final coordinate sort",
+    )
+    parser.add_argument(
         "--stage",
         choices=STAGE_ORDER,
         metavar="STAGE",
@@ -103,6 +123,17 @@ def build_parser():
         help="Use a custom expected-barcode TSV (wellID + UMI/internal barcode columns)",
     )
     return parser
+
+
+def _apply_performance_overrides(config, args):
+    performance = config.setdefault("performance_opts", {})
+    for key in (
+        "embedded_barcode_two_pass", "samtools_view_threads", "star_genome_load",
+        "bam_sort_threads", "bam_sort_memory_mb",
+    ):
+        value = getattr(args, key, None)
+        if value is not None:
+            performance[key] = value
 
 
 def generate_report(config, analysis_failed=False):
@@ -141,6 +172,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.threads is not None and args.threads < 1:
         parser.error("--threads must be >= 1")
+    for key, minimum in (("samtools_view_threads", 0), ("bam_sort_threads", 1), ("bam_sort_memory_mb", 1)):
+        value = getattr(args, key)
+        if value is not None and value < minimum:
+            parser.error(f"--{key.replace('_', '-')} must be >= {minimum}")
 
     if args.resume:
         if not args.outdir:
@@ -183,6 +218,7 @@ def main(argv=None):
 
     script_dir = str(Path(__file__).resolve().parent)
     config, samplesheet_records = build_base_config(args, script_dir)
+    _apply_performance_overrides(config, args)
 
     create_output_dirs(config)
     log_info('Directories created.')
@@ -243,6 +279,7 @@ def _resume_existing_run(args, parser):
         config["num_threads"] = args.threads
     if args.tmpRoot:
         config.setdefault("performance_opts", {})["tmp_root"] = os.path.abspath(args.tmpRoot)
+    _apply_performance_overrides(config, args)
 
     create_output_dirs(config)
     with OutputRunLock(config["out_dir"]):

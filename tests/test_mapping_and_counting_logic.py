@@ -1,8 +1,11 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import os
 import gzip
 import subprocess
 import tempfile
 import unittest
+import sys
 import json
 import collections
 from types import SimpleNamespace
@@ -12,6 +15,9 @@ from mfsflow.scripts.mapping_analysis import (
     build_mapping_producer,
     build_star_command,
     build_star_misc_base,
+    mapping_star_parameters,
+    mapping_thread_budget,
+    main as mapping_main,
     run_star_pipe,
     setup_gtf,
 )
@@ -49,6 +55,57 @@ from mfsflow.stages.mapping import run_mapping_stage
 
 
 class MappingAndCountingLogicTests(unittest.TestCase):
+    def test_mapping_tuning_respects_explicit_thread_budget_and_star_constraints(self):
+        self.assertEqual(mapping_thread_budget(24), (24, 4))
+        self.assertEqual(mapping_thread_budget(24, 7), (16, 7))
+        self.assertEqual(mapping_thread_budget(2, 20), (1, 0))
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            mapping_thread_budget(24, -1)
+        self.assertEqual(
+            mapping_star_parameters("--outSAMmultNmax 1", "", "LoadAndKeep", True, False),
+            ["--outSAMmultNmax", "1", "--genomeLoad", "LoadAndKeep"],
+        )
+        for extra, fasta, embedded, two_pass in (
+            ("", "", False, False),
+            ("", "", True, True),
+            ("--sjdbGTFfile custom.gtf", "", True, False),
+            ("--sjdbGTFfile=custom.gtf", "", True, False),
+            ("--sjdbFileChrStartEnd=extra.tab", "", True, False),
+            ("--twopassMode=Basic", "", True, False),
+            ("", "--genomeFastaFiles spike.fa", True, False),
+        ):
+            with self.subTest(extra=extra, fasta=fasta, embedded=embedded, two_pass=two_pass):
+                with self.assertRaisesRegex(ValueError, "requires"):
+                    mapping_star_parameters(extra, fasta, "LoadAndKeep", embedded, two_pass)
+        for option in ("--genomeLoad Remove", "--genomeLoad=Remove"):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "one place"):
+                mapping_star_parameters(option, "", "LoadAndKeep", True, False)
+
+    def test_mapping_cli_reports_invalid_star_configuration_before_read_length_detection(self):
+        with tempfile.TemporaryDirectory() as root:
+            bam = os.path.join(root, "umi.bam")
+            expect = os.path.join(root, "expect.tsv")
+            for path in (bam, expect):
+                open(path, "w").close()
+            args = ["mapping_analysis.py", "run.yaml", "--umi_bam", bam, "--expect_id_file", expect]
+            config = {
+                "project": "sample", "out_dir": root, "STAR_exec": sys.executable,
+                "reference": {"STAR_index": root, "additional_STAR_params": "--genomeLoad=Remove"},
+                "performance_opts": {"star_genome_load": "LoadAndKeep"}, "counting_opts": {},
+            }
+            stderr = StringIO()
+            with mock.patch.object(sys, "argv", args), \
+                 mock.patch("mfsflow.scripts.mapping_analysis.load_config", return_value=config), \
+                 mock.patch("mfsflow.scripts.mapping_analysis.setup_gtf", return_value=("genes.gtf", "")), \
+                 mock.patch("mfsflow.scripts.mapping_analysis.read_star_index_params", return_value={"sjdbOverhang": "100"}), \
+                 mock.patch("mfsflow.scripts.mapping_analysis.determine_target_read_length") as read_length, \
+                 redirect_stderr(stderr), self.assertRaises(SystemExit) as exc:
+                mapping_main()
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("error: Set STAR genome loading in one place", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            read_length.assert_not_called()
+
     def test_counting_parallel_option_parses_yaml_style_booleans(self):
         self.assertTrue(_config_bool("yes"))
         self.assertTrue(_config_bool(None, default=True))

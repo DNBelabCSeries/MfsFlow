@@ -31,7 +31,7 @@ pub struct FqfilterArgs {
 
 #[derive(Args, Debug, Clone)]
 pub struct FqfilterStreamArgs {
-    /// JSON spec describing input FASTQ groups, definitions, cutoffs, and sharded BAM outputs
+    /// JSON spec for sharded BAM output, stats_only, and barcode binmap correction
     #[arg(long)]
     pub spec: PathBuf,
     /// Write corrected UMI and Internal BAMs directly using a fixed barcode table
@@ -49,6 +49,8 @@ struct FqfilterStreamSpec {
     out_bams: Vec<PathBuf>,
     out_bc_stats: PathBuf,
     out_q30_stats: PathBuf,
+    #[serde(default)]
+    stats_only: bool,
     #[serde(default)]
     fixed_barcode_split: Option<FixedBarcodeSplit>,
     #[serde(default)]
@@ -82,6 +84,8 @@ struct FqfilterSpec {
 #[derive(Debug, Deserialize)]
 struct FixedBarcodeSplit {
     idmap: PathBuf,
+    #[serde(default)]
+    binmap: Option<PathBuf>,
     out_internal_bams: Vec<PathBuf>,
 }
 

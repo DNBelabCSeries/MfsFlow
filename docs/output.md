@@ -29,8 +29,9 @@ out_dir/
 │   ├── intermediate/       # Temporary files
 │   └── *.bam              # Final BAM files
 └── outs/                   # Final outputs for users
-    ├── <project>_auto_plate_report.html  # Automatic report
-    ├── <project>_manual_report.html      # Manual report
+    ├── <project>_auto_plate_report.html      # Automatic plate report
+    ├── <project>_manual_report.html          # Manual report
+    ├── <project>_custom_barcode_report.html  # Custom barcode report (auto-uses 384-well plate layout for A1–P24 / P1A1–P1P24)
     ├── expression/                       # H5AD and MEX matrices exported from XPRESS_PROCESSING/expression/
     ├── stats/                            # QC tables, read stats, saturation tables, and plots
     ├── bam/                              # Final UB-corrected BAM and index
@@ -90,13 +91,13 @@ Expected barcode table with well IDs and barcode sequences.
 **Purpose**: Barcode matching.
 
 **Format**: TSV with columns:
-- `well_id`: Well identifier (e.g., "A1", "B2")
-- `internal_barcode`: Internal barcode sequence
-- `umi_barcode`: UMI barcode sequence (if applicable)
+- `wellID`: Well identifier (e.g., "A1", "B2")
+- `umi_barcodes`: UMI barcode sequence(s), comma-separated
+- `internal_barcodes`: Internal barcode sequence(s), comma-separated (if applicable)
 
 Example:
 ```
-well_id	internal_barcode	umi_barcode
+wellID	umi_barcodes	internal_barcodes
 A1	ACGTACGTACGTACGTACGT	
 A2	TGCATGCATGCATGCATGCA	
 ```
@@ -233,13 +234,11 @@ Gene annotations.
 - `feature_type`: Feature type (e.g., "Gene Expression")
 
 #### barcodes.tsv.gz
-Cell barcode annotations.
+Cell/well identifier list (single column, no header).
 
-**Purpose**: Cell metadata.
+**Purpose**: Cell/well metadata matching the columns of `matrix.mtx.gz`.
 
-**Format**: TSV with columns:
-- `barcode`: Cell barcode sequence
-- `well_id`: Well ID (if available)
+**Format**: Single-column TSV containing well IDs when `expect_id_barcode.tsv` is present (e.g., `A1`, `P1A1`), or cell barcode sequences otherwise.
 
 #### Export count, FPKM, and TPM tables
 
@@ -313,7 +312,7 @@ adata = sc.read_10x_mtx(
 ```r
 library(Matrix)
 
-matrix_dir <- "XPRESS_PROCESSING/expression"
+matrix_dir <- "outs/expression/Sample01.inex.umi"
 counts <- readMM(file.path(matrix_dir, "matrix.mtx.gz"))
 features <- read.delim(file.path(matrix_dir, "features.tsv.gz"), header = FALSE)
 barcodes <- read.delim(file.path(matrix_dir, "barcodes.tsv.gz"), header = FALSE)
@@ -330,11 +329,11 @@ AnnData file for Python/Scanpy.
 **Format**: HDF5-based AnnData format.
 
 **Contents**:
-- `X`: Expression matrix (cells × genes)
-- `obs`: Cell metadata (n_genes_by_counts, total_counts, etc.)
-- `var`: Gene metadata (gene_name, etc.)
-- `uns`: Unstructured metadata (QC metrics, etc.)
-- `layers`: Additional matrices, such as `exon_umi`, `intron_umi`, `inex_umi`, `exon_read`, `intron_read`, and `inex_read`
+- `X`: Main expression matrix (cells × genes; defaults to `inex_umi`, falling back to `exon_umi` if unavailable)
+- `obs`: Cell/well index (`barcode`)
+- `var`: Gene metadata (`gene_id`, `gene_name`, `feature_type`)
+- `uns`: Unstructured metadata (`project`, `main_matrix`, `pipeline_config`)
+- `layers`: Available matrices (`exon_umi`, `intron_umi`, `inex_umi`, `exon_read`, `intron_read`, `inex_read`)
 
 #### Reading H5AD in Python
 
@@ -394,14 +393,6 @@ counts <- adata$X
 obs <- adata$obs
 var <- adata$var
 ```
-
-### Additional Expression Files
-
-#### <project>_internal.h5ad
-Legacy/internal-read AnnData output (if applicable).
-
-#### <project>_umi.h5ad
-Legacy/UMI-read AnnData output (if applicable).
 
 ## Statistics Files
 
@@ -471,13 +462,13 @@ Base quality statistics.
 - `q30_bases`: Number of bases with Q30+
 - `q30_rate`: Q30 fraction
 
-### Plots (PNG/SVG)
+### Plots (PDF)
 Generated plots (if `make_stats: yes`):
 
-- `read_distribution.png`: Read distribution pie chart
-- `saturation_curve.png`: Saturation curve plot
-- `gene_body_coverage.png`: Gene body coverage plot
-- `qc_metrics.png`: QC metrics violin plots
+- `<project>.geneBodyCoverage.pdf`: Gene body 5'-to-3' coverage profile
+- `<project>.saturation.pdf`: Sequencing saturation curves
+- `<project>.geneUMIcounts.pdf`: Per-well gene and UMI count distributions
+- `<project>.features.pdf`: Exonic / intronic / intergenic feature distribution
 
 ## Intermediate Files
 
@@ -526,21 +517,24 @@ Final UB-corrected sorted BAM file.
 **Purpose**: Final alignment file with corrected barcodes and gene tags.
 
 **Format**: Sorted BAM with the following tags:
-- `CB`: Corrected cell barcode
-- `UB`: Corrected UMI barcode
-- `GN`: Gene name
-- `GI`: Gene ID
+- `CB`: Corrected cell/well identifier
+- `UB`: Corrected UMI barcode (on eligible UMI-branch reads)
+- `GX`: Assigned gene ID
+- `GN`: Assigned gene name
+- `RE`: Genomic region (`E` = exon, `N` = intron, `I` = intergenic)
+- `SR`: Read source (`umi` or `Internal`)
+- `XS`, `XT`, `XN`: Exon assignment status, gene list, and overlap count
 
 **Usage** (Python/pysam):
 ```python
 import pysam
 
-bam = pysam.AlignmentFile("Sample01.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam", "rb")
+bam = pysam.AlignmentFile("outs/bam/Sample01.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam", "rb")
 
 for read in bam:
-    cell_barcode = read.get_tag("CB")
-    umi_barcode = read.get_tag("UB")
-    gene_name = read.get_tag("GN")
+    cell_barcode = read.get_tag("CB") if read.has_tag("CB") else None
+    umi_barcode = read.get_tag("UB") if read.has_tag("UB") else None
+    gene_name = read.get_tag("GN") if read.has_tag("GN") else None
     # ... process read
 ```
 
@@ -558,6 +552,11 @@ Automatic HTML report.
 - Read distribution plots
 - Mapping statistics
 - QC metrics
+
+### `<project>_custom_barcode_report.html`
+Custom barcode HTML report (generated for `--expectBarcode`).
+
+**Purpose**: Reporting for user-supplied barcode tables. Automatically renders the 384-well plate heatmap and Plate Overview when every `wellID` follows unique 384-well coordinates (`A1–P24` or `P1A1–P1P24`); otherwise uses the sample-summary layout.
 
 ### `<project>_manual_report.html`
 Manual HTML report (more detailed).

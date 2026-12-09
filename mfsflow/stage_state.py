@@ -81,6 +81,9 @@ def _config_digest(config, digest_version=2):
                 "max_dge_workers",
                 "bam_sort_threads",
                 "bam_sort_memory_mb",
+                "samtools_view_threads",
+                "star_genome_load",
+                "embedded_barcode_two_pass",
             ):
                 performance.pop(key, None)
     encoded = json.dumps(stable_config, sort_keys=True, separators=(",", ":")).encode("utf-8")

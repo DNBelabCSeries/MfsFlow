@@ -63,7 +63,10 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
         )
     })?;
 
-    if spec.out_bams.is_empty() {
+    if spec.stats_only && (args.split_fixed_barcodes || spec.fixed_barcode_split.is_some()) {
+        bail!("fqfilter-stream stats_only cannot write corrected BAMs");
+    }
+    if !spec.stats_only && spec.out_bams.is_empty() {
         bail!("fqfilter-stream requires at least one output BAM in out_bams");
     }
 
@@ -98,16 +101,26 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
     let mate_workers = if parallel_mates { max_mates } else { 0 };
     let reader_threads = usize::from(threads > 1) + mate_workers;
     let rem = threads - reader_threads - 1;
-    let compute_workers = if rem >= 2 {
+    let compute_workers = if spec.stats_only {
+        rem.min(DEFAULT_CHUNK_RECORDS.div_ceil(STREAM_SUB_SLICE_SIZE))
+    } else if rem >= 2 {
         (rem / 4).clamp(1, DEFAULT_CHUNK_RECORDS.div_ceil(STREAM_SUB_SLICE_SIZE))
     } else {
         0
     };
-    let writer_budget = rem - compute_workers;
+    let writer_budget = if spec.stats_only {
+        0
+    } else {
+        rem - compute_workers
+    };
     let writer_workers = writer_budget.min(spec.out_bams.len());
     let split = spec.fixed_barcode_split.as_ref();
     let bam_file_count = spec.out_bams.len() * (1 + usize::from(split.is_some()));
-    let extra_bgzf_threads = bgzf_workers_per_file(writer_budget - writer_workers, bam_file_count);
+    let extra_bgzf_threads = if spec.stats_only {
+        0
+    } else {
+        bgzf_workers_per_file(writer_budget - writer_workers, bam_file_count)
+    };
     eprintln!(
         "fqfilter-stream: {threads} thread budget, {reader_threads} reader(s) \
          (groups=1, parallel_mates={parallel_mates}), \
@@ -125,6 +138,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
     let mut writers = spec
         .out_bams
         .iter()
+        .filter(|_| !spec.stats_only)
         .enumerate()
         .map(|(index, path)| {
             BamOutput::open(
@@ -165,6 +179,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
                 &spec.patterns,
                 spec.bc_filter,
                 spec.umi_filter,
+                !spec.stats_only,
             )
         };
         let outputs = if let Some(pool) = &pool {

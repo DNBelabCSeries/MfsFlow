@@ -420,7 +420,10 @@ def _build_introns_like_r(genes):
     return introns
 
 
-def parse_gtf_and_create_saf(gtf_file, out_prefix, valid_chroms=None, exon_extension=False, extension_length=0, buffer_length=0):
+def parse_gtf_and_create_saf(
+    gtf_file, out_prefix, valid_chroms=None, exon_extension=False,
+    extension_length=0, buffer_length=0, *, all_gene_names=None,
+):
     """
     Parse GTF and create a combined exon/intron SAF.
 
@@ -444,12 +447,10 @@ def parse_gtf_and_create_saf(gtf_file, out_prefix, valid_chroms=None, exon_exten
                 continue
 
             chrom = parts[0]
-            if valid_chroms and chrom not in valid_chroms:
+            included = not valid_chroms or chrom in valid_chroms
+            if not included and all_gene_names is None:
                 continue
 
-            start = int(parts[3])
-            end = int(parts[4])
-            strand = parts[6]
             attributes = parts[8]
 
             gene_id = _parse_gene_id(attributes)
@@ -457,6 +458,14 @@ def parse_gtf_and_create_saf(gtf_file, out_prefix, valid_chroms=None, exon_exten
                 continue
 
             gene_name = _parse_gene_name(attributes, gene_id)
+            if all_gene_names is not None:
+                all_gene_names.setdefault(gene_id, gene_name)
+            if not included:
+                continue
+
+            start = int(parts[3])
+            end = int(parts[4])
+            strand = parts[6]
 
             # Store mapping
             if gene_id not in gene_id_to_name:

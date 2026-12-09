@@ -87,16 +87,27 @@ counting_opts:
 #Runtime resource and temporary-file options
 performance_opts:
   stream_bc_correction: no
+  direct_fixed_barcode_bam: yes
+  embedded_barcode_two_pass: no # Reread FASTQs to avoid raw BAM for eligible known barcodes.
+  drop_unassigned_bc: no
   parallel_counting_postprocess: yes
+  fused_counting_dge: yes
   tmp_root: ~
   tool_cache: ~ # Optional writable cache for bundled tools whose execute bit was lost.
   min_free_gb: 5
   disk_space_multiplier: 4.0
   max_dge_workers: ~ # Optional cap for DGE counting/UMI-clustering workers.
+  bam_sort_threads: ~ # Optional cap for final BAM sort parallelism in fused count-dge.
+  bam_sort_memory_mb: ~ # Optional memory per sorting thread (MiB) for final BAM in fused count-dge.
+  samtools_view_threads: ~ # Optional number of extra BGZF workers sharing the Mapping thread budget.
+  star_genome_load: NoSharedMemory # LoadAndKeep enables opt-in reuse of an eligible STAR index.
   mapping_timeout_sec: ~ # Optional timeout per mapping stream; unset means no timeout.
 
 #produce stats files and plots?
 make_stats: yes
+make_h5ad: yes
+make_sorted_bam: yes
+make_ub_bam: no
 
 #Start pipeline from stage. Possible TEXT(Filtering, Mapping, Counting, Summarising). Default: Filtering.
 which_Stage: Filtering

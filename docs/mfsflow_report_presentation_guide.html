@@ -282,7 +282,7 @@
         </div>
 
         <p class="text-xs text-slate-300 leading-relaxed">
-          报告内容由运行模式和可用产物决定。Discover 会按发现结果选择 Auto 或 Manual 模板；Auto 报告包含板级总览与 384 孔图，Manual/Custom 使用样本总览且不显示板图。其余统计模块在两种模板中大体相同，缺少输入数据时相应图表会显示为空或不可用。
+          报告内容由运行模式和可用产物决定。Discover 会按发现结果选择 Auto 或 Manual 模板；Auto 报告包含板级总览与 384 孔图，Manual 使用样本总览且不显示板图；对于 Custom（<code class="text-cyan-300">--expectBarcode</code>）模式，若所有 <code class="text-cyan-300">wellID</code> 均符合唯一 384 孔坐标（如 <code class="text-cyan-300">A1–P24</code> 或 <code class="text-cyan-300">P1A1–P1P24</code>），也会自动切换为 Auto 384 孔板模板，否则使用样本总览模板。其余统计模块在两种模板中大体相同，缺少输入数据时相应图表会显示为空或不可用。
         </p>
 
         <!-- 8 Section Cards -->
@@ -302,7 +302,7 @@
               <span>2️⃣</span> 板型总览 (Plate Overview)
             </div>
             <div class="text-[11px] text-slate-400 leading-relaxed">
-              Auto 模板显示各 plate 的 Active wells 和相关指标中位数；Manual/Custom 显示逐样本摘要。
+              Auto 模板（含 384 孔板坐标的 Custom 模式）显示各 plate 的 Active wells 和相关指标中位数；Manual 及非板型 Custom 显示逐样本摘要。
             </div>
           </div>
 
@@ -311,7 +311,7 @@
               <span>3️⃣</span> 384 孔空间排布热图
             </div>
             <div class="text-[11px] text-slate-400 leading-relaxed">
-              Auto 模板按孔位展示所选指标，并用状态外圈标出 Not active；图形只能显示空间分布，不能确认成因。
+              Auto 模板（及 384 孔板坐标的 Custom 模式）按孔位展示所选指标，并用状态外圈标出 Not active；图形只能显示空间分布，不能确认成因。
             </div>
           </div>
 
@@ -490,7 +490,7 @@
         </div>
 
         <p class="text-xs text-slate-300">
-          该表仅出现在 Auto 模板中，按 plate 汇总 Active wells 数及逐孔指标中位数。它是描述性摘要，不执行板间统计检验，也不会自动判定批次效应。
+          该表出现在 Auto 模板中（含自动切换为板图布局的 384 孔 Custom 运行），按 plate 汇总 Active wells 数及逐孔指标中位数。它是描述性摘要，不执行板间统计检验，也不会自动判定批次效应。
         </p>
 
         <!-- Plate overview field guide -->
@@ -571,7 +571,7 @@
         </div>
 
         <p class="text-xs text-slate-300">
-          该板图只在 Auto 模板中显示，按 16 行（A–P）和 24 列呈现孔位。下拉菜单切换每孔着色指标；孔的填充颜色表示指标值，Not active 孔还会叠加红色外圈。
+          该板图显示在 Auto 模板中（包括所有 wellID 符合 384 孔坐标的 Custom 运行），按 16 行（A–P）和 24 列呈现孔位。下拉菜单切换每孔着色指标；孔的填充颜色表示指标值，Not active 孔还会叠加红色外圈。
         </p>
 
         <!-- Dropdown & Heatmap Usage -->

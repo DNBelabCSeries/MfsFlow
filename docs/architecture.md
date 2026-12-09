@@ -2,10 +2,14 @@
 
 MfsFlow is a package-oriented pipeline. The production workflow lives in the
 `mfsflow/` package. After `pip install .`, the Python package is self-contained
-and requires no external script directories. The repository also contains an
-optional standalone Rust stitcher under `crates/mfs-stitcher/`; it is checked
-by CI but is not selected automatically by the Python pipeline until numerical
-parity and benchmark validation are complete.
+and requires no external script directories. The repository also includes:
+- `crates/mfs-accel/`: the Rust hot-path accelerator CLI (compiled to the bundled
+  `mfsflow/software/mfs-accel` binary, licensed `GPL-3.0-or-later`), used by default
+  for Filtering (`fqfilter`, `fqfilter-stream`, `correct-bc`), Counting/DGE
+  (`count-dge`), and fallback postprocessing/DGE (`fc-postprocess`, `dge`).
+- `crates/mfs-stitcher/`: an optional standalone Rust stitcher checked by CI, not
+  selected automatically by the Python pipeline until numerical parity and benchmark
+  validation are complete.
 
 ## Entry Points
 
@@ -31,7 +35,8 @@ mfsflow/
 └── report_assets/         # HTML report templates and Plotly.js
 
 crates/
-└── mfs-stitcher/          # Optional Rust accelerator and isoform caller
+├── mfs-accel/             # Bundled Rust accelerator CLI (filtering, counting, DGE)
+└── mfs-stitcher/          # Optional standalone Rust stitcher and isoform caller
 ```
 
 ## Key Modules
@@ -50,9 +55,10 @@ added to `PATH` at runtime (Linux only). No manual installation required:
 
 - `STAR` — splice-aware aligner
 - `samtools` — BAM manipulation
-- `featureCounts` — read quantification
+- `featureCounts` — fallback read quantification
 - `pigz` — parallel gzip
 - `seqkit` — FASTQ processing
+- `mfs-accel` — Rust accelerator for filtering, barcode correction, and fused Counting/DGE
 
 ## Refactoring Rules
 

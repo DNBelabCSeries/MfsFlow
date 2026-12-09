@@ -75,6 +75,7 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
                     &spec.patterns,
                     spec.bc_filter,
                     spec.umi_filter,
+                    true,
                 )?;
                 for (bc, count) in out.bc_stats {
                     *bc_stats.entry(bc).or_insert(0) += count;

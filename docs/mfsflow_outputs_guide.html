@@ -126,12 +126,14 @@
               </ul>
             </li>
             <li>
-              <span class="font-bold text-indigo-700">📁 stats/</span> <span class="text-slate-400 font-sans ml-2"># 测序质量与定量统计 JSON / TSV</span>
+              <span class="font-bold text-indigo-700">📁 stats/</span> <span class="text-slate-400 font-sans ml-2"># 测序质量与定量统计 TSV / JSON / PDF</span>
               <ul>
-                <li>📄 {project}.cell_matrix_stats.json <span class="text-slate-400 font-sans text-[11px] ml-1">(孔位基因数/UMI/Reads统计摘要)</span></li>
-                <li>📄 {project}.gene_saturation.json <span class="text-slate-400 font-sans text-[11px] ml-1">(基因与分子测序饱和度频次曲线)</span></li>
-                <li>📄 {project}.gene_coverage.txt <span class="text-slate-400 font-sans text-[11px] ml-1">(基因体 5' 到 3' 均一覆盖度)</span></li>
-                <li>📄 {project}.filtering_stats.tsv <span class="text-slate-400 font-sans text-[11px] ml-1">(过滤阶段 reads 分布与通过率)</span></li>
+                <li>📄 {project}.stats.tsv <span class="text-slate-400 font-sans text-[11px] ml-1">(逐孔比对率、基因数、UMI 数等质控表)</span></li>
+                <li>📄 {project}.saturation.tsv <span class="text-slate-400 font-sans text-[11px] ml-1">(测序饱和度降采样曲线表)</span></li>
+                <li>📄 {project}.geneBodyCoverage.txt <span class="text-slate-400 font-sans text-[11px] ml-1">(基因体 5' 到 3' 均一覆盖度)</span></li>
+                <li>📄 {project}.q30_stats.tsv <span class="text-slate-400 font-sans text-[11px] ml-1">(R1/R2/BC/UMI 碱基 Q30 统计)</span></li>
+                <li>📄 {project}.read_stats.json / cell_matrix_stats.json <span class="text-slate-400 font-sans text-[11px] ml-1">(孔位汇总与饱和度 JSON)</span></li>
+                <li>📄 {project}.*.pdf <span class="text-slate-400 font-sans text-[11px] ml-1">(geneBodyCoverage / saturation / geneUMIcounts / features 图表)</span></li>
               </ul>
             </li>
             <li>
@@ -142,7 +144,16 @@
               </ul>
             </li>
             <li>
-              <span class="font-bold text-rose-700">📄 {project}_report.html</span> <span class="text-slate-400 font-sans ml-2"># 交互式 HTML 全套质控与质检评审报告</span>
+              <span class="font-bold text-slate-700">📁 diagnostics/</span> <span class="text-slate-400 font-sans ml-2"># 运行日志、阶段清单与条码诊断</span>
+              <ul>
+                <li>📁 logs/ / stages/ / barcodes/ <span class="text-slate-400 font-sans text-[11px] ml-1">(pipeline.log、timing、阶段 manifest 与 BC 诊断)</span></li>
+              </ul>
+            </li>
+            <li>
+              <span class="font-bold text-rose-700">📄 {project}_*_report.html</span> <span class="text-slate-400 font-sans ml-2"># auto_plate_report / manual_report / custom_barcode_report</span>
+            </li>
+            <li>
+              <span class="font-bold text-slate-700">📄 run_manifest.json</span> <span class="text-slate-400 font-sans text-[11px] ml-1"># 完整导出清单、计数后端信息与 SHA-256 校验</span>
             </li>
           </ul>
         </div>
@@ -165,7 +176,7 @@
             <ul class="text-xs text-emerald-950/90 list-disc pl-4 space-y-1.5 leading-relaxed">
               <li><strong>生信分析主矩阵</strong>：<code>outs/expression/{project}.exon.umi/</code> 或 <code>{project}.h5ad</code></li>
               <li><strong>基因组可视化与溯源</strong>：<code>outs/bam/{project}*.sorted.bam</code></li>
-              <li><strong>项目质量综合评审</strong>：<code>outs/{project}_report.html</code>（直接在浏览器双击查看）</li>
+              <li><strong>项目质量综合评审</strong>：<code>outs/{project}_*_report.html</code>（直接在浏览器双击查看）</li>
             </ul>
           </div>
         </div>

@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use anyhow::Result;
+use rayon::prelude::*;
 use rust_htslib::bam::record::Aux;
 use rust_htslib::bam::{Record, Writer};
 use rustc_hash::FxHashMap;
@@ -8,7 +9,7 @@ use rustc_hash::FxHashMap;
 use crate::dge::{CorrectionMap, UmiKey};
 use crate::fc_postprocess::{aux_str, set_string_tag, GeneBodyModels, IntronChromBins};
 
-use super::fragment::{assign_fragment, for_each_fragment, pick_representative_idx};
+use super::fragment::{assign_fragment, for_each_fragment_batch, pick_representative_idx};
 use super::pass1::Coverage;
 use super::writeback_timing::WritebackTiming;
 use super::{CountDgeSpec, InputBamSpec};
@@ -132,11 +133,13 @@ impl WritebackTagger<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn write_source(
         &self,
         input: &InputBamSpec,
         writer: &mut Writer,
         io_threads: usize,
+        pool: Option<&rayon::ThreadPool>,
         coverage: &mut Coverage,
         profile: bool,
     ) -> Result<()> {
@@ -146,20 +149,37 @@ impl WritebackTagger<'_> {
         let started = Instant::now();
         let mut timing = profile.then(WritebackTiming::default);
 
-        let peak_pending = for_each_fragment(
+        let prepare =
+            |scratch: &mut Vec<Vec<(i64, i64)>>, records: &mut Vec<Record>| -> Result<()> {
+                if !records[0].is_secondary() && !records[0].is_supplementary() {
+                    self.prepare_tags(input, records, scratch)?;
+                }
+                Ok(())
+            };
+        let peak_pending = for_each_fragment_batch(
             &input.bam,
             io_threads,
             self.spec.read_layout.eq_ignore_ascii_case("PE"),
             true,
-            |records| {
+            4096,
+            |batch| {
                 let prepare_started = timing.as_ref().map(|_| Instant::now());
-                if !records[0].is_secondary() && !records[0].is_supplementary() {
-                    self.prepare_tags(input, records, &mut blocks)?;
-                    if self.spec.defer_coverage_sampling {
+                if let Some(pool) = pool {
+                    pool.install(|| batch.par_iter_mut().try_for_each_init(Vec::new, prepare))?;
+                } else {
+                    for records in batch.iter_mut() {
+                        prepare(&mut blocks, records)?;
+                    }
+                }
+                if self.spec.defer_coverage_sampling {
+                    // Keep floating-point coverage accumulation in input order.
+                    for records in batch.iter() {
+                        if records[0].is_secondary() || records[0].is_supplementary() {
+                            continue;
+                        }
                         if let Some(rep_idx) = pick_representative_idx(records) {
                             coverage.observe(
                                 &records[rep_idx],
-                                &blocks[rep_idx],
                                 prefix.as_bytes(),
                                 self.cov_by_tid,
                                 self.gene_models,
@@ -170,14 +190,16 @@ impl WritebackTagger<'_> {
                 }
                 if let (Some(timing), Some(start)) = (&mut timing, prepare_started) {
                     timing.prepare += start.elapsed();
-                    timing.fragments += 1;
-                    timing.records += records.len();
+                    timing.fragments += batch.len();
+                    timing.records += batch.iter().map(Vec::len).sum::<usize>();
                 }
 
-                // With sorting enabled, BAM write time includes waiting for the pipe.
+                // Consume batches in order even when tag preparation runs in parallel.
                 let write_started = timing.as_ref().map(|_| Instant::now());
-                for record in records.iter() {
-                    writer.write(record)?;
+                for records in batch.iter() {
+                    for record in records {
+                        writer.write(record)?;
+                    }
                 }
                 if let (Some(timing), Some(start)) = (&mut timing, write_started) {
                     timing.write += start.elapsed();

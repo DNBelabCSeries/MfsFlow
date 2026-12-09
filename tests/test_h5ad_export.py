@@ -1,6 +1,8 @@
+import importlib.util
 import json
 import os
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
@@ -8,6 +10,24 @@ from mfsflow.scripts.h5ad_export import _json_safe, export_h5ad
 
 
 class H5adExportTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("anndata"), "requires anndata")
+    def test_fused_export_rejects_equal_shape_layers_with_reordered_axes(self):
+        from mfsflow.scripts.dge_analysis import write_sparse_matrix
+
+        for axis, genes, barcodes in (
+            ("Gene", ["B", "A"], ["BC1", "BC2"]),
+            ("Barcode", ["A", "B"], ["BC2", "BC1"]),
+        ):
+            with self.subTest(axis=axis), TemporaryDirectory() as root:
+                counts = {"BC1": {"B": 5}}
+                write_sparse_matrix(
+                    counts, ["A", "B"], {}, ["BC1", "BC2"], root, "sample.exon.umi",
+                )
+                write_sparse_matrix(counts, genes, {}, barcodes, root, "sample.exon.read")
+                with self.assertRaisesRegex(ValueError, f"{axis} order differs"):
+                    export_h5ad(root, "sample", fused_introns=False)
+                self.assertFalse(os.path.exists(os.path.join(root, "expression", "sample.h5ad")))
+
     def test_missing_anndata_reports_actionable_error(self):
         real_import = __import__
 

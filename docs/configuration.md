@@ -114,6 +114,7 @@ A2	TGCATGCATGCATGCATGCA	ACGTTGCATGCATGCATGCA
 - Multiple barcodes in one column are separated by commas
 - Header row is optional (if present, it will be automatically skipped)
 - File extension can be `.tsv`, `.txt`, or any text format
+- If every `wellID` follows unique 384-well plate coordinates (e.g., `A1–P24` or `P1A1–P1P24`), `<project>_custom_barcode_report.html` automatically renders the 384-well plate heatmap and Plate Overview instead of the sample-summary layout
 
 **Creating the file**:
 ```bash
@@ -367,6 +368,7 @@ counting_opts:
 |-----------|------|---------|-------------|
 | `performance_opts.stream_bc_correction` | bool | false | Stream barcode correction during Mapping instead of parallel pre-correction during Filtering |
 | `performance_opts.direct_fixed_barcode_bam` | bool | true | For fixed samplesheet barcodes, use a compatible Rust accelerator to write corrected UMI and Internal BAMs directly. Discovery, Mapping-time correction, and dropping unassigned reads use the existing path. |
+| `performance_opts.embedded_barcode_two_pass` | bool | false | For paired-end embedded barcodes and a known whitelist, first collect barcode and Q30 statistics without raw BAM, then reread FASTQs and write corrected BAMs using the existing bin map. Requires Rust streaming and barcode binning. Discovery, Mapping-time correction, and dropping unassigned reads continue through the standard path. |
 | `performance_opts.drop_unassigned_bc` | bool | false | If enabled, drop reads without a matched well before STAR and retain their count in Unused BC statistics |
 | `performance_opts.parallel_counting_postprocess` | bool | true | Process independent Internal/UMI featureCounts BAMs concurrently on platforms with `fork`; disable to reduce temporary BAM disk usage |
 | `performance_opts.fused_counting_dge` | bool | true | Use Rust count-dge by default for hybrid counting when a compatible accelerator is available. Set false to run the original featureCounts and DGE stages. Two-pass and unsupported environments retain featureCounts. |
@@ -375,26 +377,51 @@ counting_opts:
 | `performance_opts.min_free_gb` | number | 5 | Minimum free disk space required before execution |
 | `performance_opts.disk_space_multiplier` | number | 4.0 | Estimated workspace requirement relative to FASTQ size |
 | `performance_opts.max_dge_workers` | int | null | Optional upper bound for Python counting and UMI clustering workers and the Rust DGE worker pool. This limits concurrency rather than total memory usage. |
-| `performance_opts.bam_sort_threads` | int | null | Caps the final BAM sort parallelism in fused Counting. By default the sort uses the effective Counting thread count. |
+| `performance_opts.bam_sort_threads` | int | null | Overrides the number of additional final BAM sort threads in fused Counting. The automatic budget reserves threads for BAM tag preparation. |
 | `performance_opts.bam_sort_memory_mb` | int | null | Approximate memory per sorting thread in MiB for the final BAM in fused Counting. By default samtools chooses its own memory setting. Lower values may increase sort spill files. |
+| `performance_opts.samtools_view_threads` | int | null | Extra BGZF workers for STAR's SAM input conversion. An explicit value shares `num_threads` with STAR. Zero disables extra BGZF workers. |
+| `performance_opts.star_genome_load` | string | NoSharedMemory | Set to `LoadAndKeep` to reuse an index in shared memory on the same Linux node. Requires a STAR index with embedded splice junctions and single-pass mapping without additional reference sequences or junctions. STAR keeps this allocation until removed with `STAR --genomeDir INDEX --genomeLoad Remove`. |
 | `performance_opts.mapping_timeout_sec` | number | null | Optional timeout for each corrector-to-STAR mapping stream; null disables it |
 | `num_threads` | int | 30 | Number of threads to use |
 
 ### Command-Line Equivalent
 - `--threads 20` → `num_threads: 20`
 - `--tmpRoot /dev/shm` → `performance_opts.tmp_root: /dev/shm`
+- `--embedded-barcode-two-pass` → `performance_opts.embedded_barcode_two_pass: true`
+- `--samtools-view-threads 6` → `performance_opts.samtools_view_threads: 6`
+- `--star-genome-load LoadAndKeep` → `performance_opts.star_genome_load: LoadAndKeep`
+- `--bam-sort-threads 8 --bam-sort-memory-mb 1024` sets the final BAM sort to eight extra workers and approximately 1 GiB of memory per sorting thread.
 
 ### Example
 ```yaml
 performance_opts:
   stream_bc_correction: false
+  direct_fixed_barcode_bam: true
+  embedded_barcode_two_pass: false
+  drop_unassigned_bc: false
   parallel_counting_postprocess: true
+  fused_counting_dge: true
+  samtools_view_threads: null
+  star_genome_load: NoSharedMemory
   tmp_root: null          # or "/dev/shm"
   tool_cache: null        # or "/path/to/writable/mfsflow-tool-cache"
   max_dge_workers: null   # or a positive integer such as 8
+  bam_sort_threads: null  # or a positive integer
+  bam_sort_memory_mb: null # or MiB per sort thread, e.g. 1024
   mapping_timeout_sec: null # Optional timeout per mapping stream
 num_threads: 30
 ```
+
+### Rust Accelerator Fallback Switches (Advanced)
+By default, MfsFlow uses the bundled Rust `mfs-accel` binary when available. For
+debugging or parity checks against the Python/`featureCounts` implementation,
+these optional boolean flags under `performance_opts` (all defaulting to `true`)
+can be set to `false` in `run_config.yaml`:
+
+- `use_rust_filtering`: Use `mfs-accel fqfilter` / `correct-bc` instead of the Python fallback
+- `use_rust_streaming_filter`: Use `mfs-accel fqfilter-stream` to bypass `seqkit split2`
+- `use_rust_fc_postprocess`: Use `mfs-accel fc-postprocess` (and allow `count-dge`)
+- `use_rust_dge`: Use `mfs-accel dge` (and allow `count-dge`)
 
 ### Barcode Correction Mode
 The default (`false`) corrects chunks in parallel during Filtering, then feeds
@@ -542,7 +569,13 @@ counting_opts:
   twoPass: no
 performance_opts:
   stream_bc_correction: false
+  direct_fixed_barcode_bam: true
+  drop_unassigned_bc: false
+  parallel_counting_postprocess: true
+  fused_counting_dge: true
   tmp_root: null
+  bam_sort_threads: null
+  bam_sort_memory_mb: null
 make_stats: yes
 make_h5ad: yes
 make_sorted_bam: yes

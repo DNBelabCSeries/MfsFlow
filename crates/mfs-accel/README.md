@@ -9,16 +9,26 @@ High-performance Rust accelerator CLI for MfsFlow hot-path stages.
   intron assignment, deterministic `blake2b` gene-body coverage projection,
   and per-well `read_stats.json` generation).
 - `fqfilter`: Native replacement for `mfsflow/scripts/fqfilter.py` (supports
-  plain and `.gz` FASTQ inputs, mate sync checks, Smart-seq3 pattern/Hamming
-  matching, Q30/BCstats aggregation, and `level 1` raw tagged BAM output).
+  plain and `.gz` FASTQ inputs via `flate2` `zlib-rs`, `mimalloc` global
+  allocator, flat contiguous batch buffers, mate sync checks, Smart-seq3
+  pattern/Hamming matching, Q30/BCstats aggregation, and `level 1` raw tagged
+  BAM output).
 - `fqfilter-stream`: Parallel streaming replacement for `split_fastq` + `fqfilter.py`
-  (reads original `.fq.gz` pairs directly and writes sharded `.raw.tagged.bam` files).
+  (reads original `.fq.gz` pairs directly with parallel R1/R2 `zlib-rs`
+  decompression and flat batch buffers, writing sharded `.raw.tagged.bam`,
+  `stats_only` barcode/Q30 summaries, or direct corrected UMI/Internal BAM files
+  with optional `binmap` Hamming correction).
 - `correct-bc`: Native replacement for `mfsflow/scripts/correct_BCtag.py`
   (barcode correction, UMI/internal sequence adjustment, `--drop-unassigned`
   filtering, and `unused_bc_stats.json` accounting).
 - `dge`: Parallel replacement for `mfsflow/scripts/dge_analysis.py` (indexed BAM
   pass-1 counting, Hamming UMI clustering, MEX + saturation/QC JSON export, and
   parallel `UB`-corrected BAM output).
+- `count-dge`: Default fused Counting + DGE backend for `hybrid` counting
+  (reads STAR UMI/Internal BAMs directly with ordered-parallel Pass 1 exon/intron
+  assignment and Hamming UMI clustering, exports MEX + Counting QC summaries, and
+  optionally performs ordered-parallel Pass 2 `GX`/`RE`/`UB` writeback piped to
+  `samtools sort --write-index`).
 
 ## Build & Test
 
@@ -27,7 +37,14 @@ cargo test --locked --manifest-path crates/mfs-accel/Cargo.toml
 cargo build --release --locked --manifest-path crates/mfs-accel/Cargo.toml
 ```
 
-## Experimental featureCounts compatibility
+For the bundled static Linux x86_64 release binary (`mfsflow/software/mfs-accel`),
+build against `x86_64-unknown-linux-musl`:
+
+```bash
+cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path crates/mfs-accel/Cargo.toml
+```
+
+## featureCounts compatibility & validation
 
 `count-dge` includes Rust code derived from Subread's featureCounts
 `readSummary.c`. The port targets the options used by MfsFlow and is tested

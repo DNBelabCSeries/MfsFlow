@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,7 +24,7 @@ FINAL_BAM = "sample.filtered.Aligned.GeneTagged.UBcorrected.sorted.bam"
 
 @unittest.skipUnless(ACCEL and FEATURECOUNTS and SAMTOOLS, "requires the three CI parity executables")
 class CountDgeParityTests(unittest.TestCase):
-    def inputs(self, directory, swapped=False, supplementary=False, multi_overlap=False):
+    def inputs(self, directory, swapped=False, supplementary=False, multi_overlap=False, repeats=1):
         import pysam
 
         (directory / "config").mkdir(parents=True)
@@ -55,13 +56,15 @@ class CountDgeParityTests(unittest.TestCase):
             header = {"HD": {"SO": "unsorted", "VN": "1.6"}, "SQ": [{"SN": c, "LN": 2000} for c in chroms]}
             bam_path = directory / f"sample.filtered.tagged.{branch}.Aligned.out.bam"
             with pysam.AlignmentFile(bam_path, "wb", header=header) as bam:
-                for name, first, second, umi in pairs:
+                for idx in range(repeats * len(pairs)):
+                    name, first, second, umi = pairs[idx % len(pairs)]
                     alignments = [(99, first, second), (147, second, first)]
                     if supplementary and name == "exon1":
                         alignments.append((99 | 2048, first + 1, second))
                     for flag, pos, mate in alignments:
                         record = pysam.AlignedSegment()
-                        record.query_name, record.flag = name, flag
+                        record.query_name = name if repeats == 1 else f"{name}_{idx}"
+                        record.flag = flag
                         record.reference_id = record.next_reference_id = chroms.index("chr1")
                         record.reference_start, record.next_reference_start = pos, mate
                         record.query_sequence = "A" * 20
@@ -73,14 +76,17 @@ class CountDgeParityTests(unittest.TestCase):
                             record.set_tag("UR", umi)
                         bam.write(record)
 
-    def count(self, directory, fusion, distance, swapped=False, supplementary=False, coverage_target=0, multi_overlap=False):
-        self.inputs(directory, swapped, supplementary, multi_overlap)
+    def count(
+        self, directory, fusion, distance, swapped=False, supplementary=False,
+        coverage_target=0, multi_overlap=False, samtools=SAMTOOLS, threads=2, repeats=1,
+    ):
+        self.inputs(directory, swapped, supplementary, multi_overlap, repeats)
         profile_writeback = fusion and (distance == 1 or coverage_target > 0)
         config = {
             "project": "sample", "out_dir": str(directory), "read_layout": "PE",
             "make_sorted_bam": True, "make_stats": True, "make_h5ad": True,
-            "mfs_accel_exec": ACCEL, "samtools_exec": SAMTOOLS, "featureCounts_exec": FEATURECOUNTS,
-            "num_threads": 2,
+            "mfs_accel_exec": ACCEL, "samtools_exec": samtools, "featureCounts_exec": FEATURECOUNTS,
+            "num_threads": threads,
             "performance_opts": {} if fusion else {"fused_counting_dge": False},
             "counting_opts": {
                 "Ham_Dist": distance, "gene_body_max_reads": coverage_target, "multi_overlap": multi_overlap,
@@ -92,7 +98,7 @@ class CountDgeParityTests(unittest.TestCase):
         yaml_file.write_text(json.dumps(config))
         runtime = SimpleNamespace(
             project="sample", analysis_dir=str(directory), yaml_file=str(yaml_file),
-            python_exec=sys.executable, tools=SimpleNamespace(samtools=SAMTOOLS),
+            python_exec=sys.executable, tools=SimpleNamespace(samtools=samtools),
             resolve_script=lambda name: str(SCRIPT_DIR / name), config=config,
         )
         commands = []
@@ -151,6 +157,52 @@ class CountDgeParityTests(unittest.TestCase):
                 self.assertEqual(left.layers.keys(), right.layers.keys())
                 for name in left.layers:
                     self.assertEqual((left.layers[name] != right.layers[name]).nnz, 0)
+
+    def test_parallel_counting_matches_single_thread_across_batch_boundaries(self):
+        import pysam
+
+        with TemporaryDirectory() as tmpdir:
+            serial, parallel = (Path(tmpdir) / mode for mode in ("serial", "parallel"))
+            self.count(serial, True, 0, coverage_target=160, threads=1, repeats=900)
+            self.count(parallel, True, 0, coverage_target=160, threads=12, repeats=900)
+            self.assertEqual(self.outputs(serial), self.outputs(parallel))
+
+            def records(root):
+                with pysam.AlignmentFile(root / FINAL_BAM) as bam:
+                    return [record.to_string() for record in bam.fetch("chr1")]
+
+            self.assertEqual(records(serial), records(parallel))
+
+    def test_sort_writes_bai_inline_or_uses_compatibility_fallback(self):
+        import pysam
+
+        for inline in (True, False):
+            with self.subTest(inline=inline), TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                log = root / "samtools.commands"
+                wrapper = root / "samtools"
+                simulated_help = (
+                    "" if inline else
+                    'if test "$1" = sort && test "$2" = --help; then exit 1; fi\n'
+                )
+                wrapper.write_text(
+                    "#!/bin/sh\n" + simulated_help
+                    + f'printf "%s\\n" "$*" >> {shlex.quote(str(log))}\n'
+                    + f'exec {shlex.quote(SAMTOOLS)} "$@"\n'
+                )
+                wrapper.chmod(0o755)
+                run_dir = root / "run"
+                self.count(run_dir, True, 0, samtools=str(wrapper))
+                with pysam.AlignmentFile(run_dir / FINAL_BAM) as bam:
+                    self.assertTrue(bam.has_index())
+                    self.assertIn("exon1", {record.query_name for record in bam.fetch("chr1", 0, 100)})
+                self.assertTrue((run_dir / (FINAL_BAM + ".bai")).is_file())
+                self.assertFalse((run_dir / (FINAL_BAM + ".csi")).exists())
+                self.assertFalse(list(run_dir.glob(".*.tmp.bam*")))
+                calls = log.read_text().splitlines()
+                sort = next(call for call in calls if call.startswith("sort -@"))
+                self.assertEqual("--write-index" in sort, inline)
+                self.assertEqual(sum(call.startswith("index ") for call in calls), int(not inline))
 
     def test_multi_overlap_preserves_xt_and_counts_first_gene_in_both_paths(self):
         import pysam

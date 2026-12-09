@@ -109,10 +109,15 @@ def run_counting_stage(runtime, run_stage_cmd):
                         and getattr(runtime, "exec_env", {}).get("MFSFLOW_PROFILE_BAM_WRITEBACK") == "1",
                     }
                     if sorted_bam:
+                        configured_sort = settings["bam_sort_threads"]
+                        threads = settings["threads"]
+                        if configured_sort is None:
+                            configured_sort = (
+                                min(threads // 2, max(0, threads - 2))
+                                if "ordered_parallel_counting" in probe.stdout else threads
+                            )
                         execution["bam_sort"] = {
-                            "threads": min(
-                                settings["threads"], settings["bam_sort_threads"] or settings["threads"]
-                            ),
+                            "threads": min(threads, configured_sort),
                             "memory_mb_per_thread": settings["bam_sort_memory_mb"],
                         }
                     return execution

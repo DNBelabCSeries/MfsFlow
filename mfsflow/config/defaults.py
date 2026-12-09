@@ -88,6 +88,9 @@ DEFAULT_CONFIG = {
         # Optional controls for samtools sort in fused count-dge.
         "bam_sort_threads": None,
         "bam_sort_memory_mb": None,
+        "samtools_view_threads": None,
+        "star_genome_load": "NoSharedMemory",
+        "embedded_barcode_two_pass": False,
         # Optional wall-clock limit for each corrector -> STAR stream.
         "mapping_timeout_sec": None,
     },

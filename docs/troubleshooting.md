@@ -68,21 +68,21 @@ Error: STAR command not found
 ```
 or
 ```
-Error: Cannot find bundled STAR in software/ directory
+Error: Cannot find bundled STAR in mfsflow/software/ directory
 ```
 
-**Cause**: The bundled tools in `software/` directory are missing or incomplete.
+**Cause**: The bundled tools in `mfsflow/software/` directory are missing or incomplete.
 
 **Solution**:
-1. **Check if software/ directory exists**:
+1. **Check if mfsflow/software/ directory exists**:
    ```bash
-   ls -lh /path/to/MfsFlow/software/
-   # Should contain: STAR, featureCounts, samtools, pigz, seqkit
+   ls -lh /path/to/MfsFlow/mfsflow/software/
+   # Should contain: STAR, featureCounts, mfs-accel, pigz, samtools, seqkit
    ```
 
 2. **Re-download the toolkit**:
    ```bash
-   git clone https://github.com/lishuangshuang0616/MfsFlow.git
+   git clone https://github.com/DNBelabCSeries/MfsFlow.git
    # or update existing clone
    cd MfsFlow
    git pull origin main
@@ -90,11 +90,12 @@ Error: Cannot find bundled STAR in software/ directory
 
 3. **Check permissions**:
    ```bash
-   chmod +x /path/to/MfsFlow/software/STAR \
-     /path/to/MfsFlow/software/featureCounts \
-     /path/to/MfsFlow/software/samtools \
-     /path/to/MfsFlow/software/pigz \
-     /path/to/MfsFlow/software/seqkit
+   chmod +x /path/to/MfsFlow/mfsflow/software/STAR \
+     /path/to/MfsFlow/mfsflow/software/featureCounts \
+     /path/to/MfsFlow/mfsflow/software/mfs-accel \
+     /path/to/MfsFlow/mfsflow/software/samtools \
+     /path/to/MfsFlow/mfsflow/software/pigz \
+     /path/to/MfsFlow/mfsflow/software/seqkit
    ```
 
    Recent versions repair a missing execute bit automatically. If the Python
@@ -212,7 +213,7 @@ ERROR: STAR index not found at /path/to/reference/star
    # - genes/genes.gtf (GTF file)
    ```
 
-2. **Build STAR index** (see [Installation Guide](installation.md#installing-reference-genome))
+2. **Build STAR index** (see [User Guide - Reference Genome Preparation](user_guide.md#reference-genome-preparation))
 
 3. **Specify correct path**:
    ```bash
@@ -417,7 +418,8 @@ ERROR: Output directory already exists: /path/to/output
    - Copy input data to local SSD
    - Use `/dev/shm` for temporary files
 
-3. **Disable unnecessary outputs**:
+3. **Disable unnecessary outputs or check Rust acceleration**:
+   - On Linux, `mfs-accel` is enabled by default for Filtering (`fqfilter-stream`), Counting, and DGE (`fused_counting_dge: true`). If troubleshooting backend-specific issues, you can temporarily disable `fused_counting_dge` or `use_rust_*` in `run_config.yaml`.
    ```yaml
    make_ub_bam: false  # Don't generate UB BAM
    make_h5ad: false     # Don't generate H5AD (generate later if needed)
@@ -464,9 +466,9 @@ ERROR: Output directory already exists: /path/to/output
 
 3. **Generate report manually**:
    ```bash
-   python3 -c "import sys; sys.path.insert(0, 'src'); \
-       import report; \
-       report.generate_multi_report('SAMPLE', '/path/to/output', config)"
+   python3 -c "import yaml; from mfsflow import report; \
+       cfg = yaml.safe_load(open('/path/to/output/XPRESS_PROCESSING/config/run_config.yaml')); \
+       report.generate_multi_report(cfg['project'], '/path/to/output/XPRESS_PROCESSING', cfg)"
    ```
 
 ### Issue: Report shows empty values
@@ -506,7 +508,7 @@ ERROR: Output directory already exists: /path/to/output
 
 3. **Check if plots are generated**:
    ```bash
-   ls -lh XPRESS_PROCESSING/stats/*.png
+   ls -lh XPRESS_PROCESSING/stats/*.pdf
    ```
 
 ## Getting Help
@@ -526,7 +528,7 @@ Include the following information:
 
 ### 2. Open GitHub Issue
 
-Go to: https://github.com/lishuangshuang0616/MfsFlow/issues
+Go to: https://github.com/DNBelabCSeries/MfsFlow/issues
 
 Include:
 - Descriptive title

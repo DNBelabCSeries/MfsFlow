@@ -123,10 +123,11 @@ pub(super) fn process_mate_chunk_slice(
     patterns: &[Option<PatternSpec>],
     bc_filter: [usize; 2],
     umi_filter: [usize; 2],
+    prepare_bam: bool,
 ) -> Result<BatchOutput> {
     let mut bc_stats: FxHashMap<Vec<u8>, u64> = FxHashMap::default();
     let mut q30_counters = Q30Counters::default();
-    let mut flat = FlatBamBatch::with_capacity(range.len());
+    let mut flat = FlatBamBatch::with_capacity(if prepare_bam { range.len() } else { 0 });
     let mut scratch = FilterScratch::default();
     let fixed_bc = chunk.fixed_bc.as_deref().filter(|s| !s.is_empty());
 
@@ -224,6 +225,9 @@ pub(super) fn process_mate_chunk_slice(
         }
 
         bc_stats_inc(&mut bc_stats, &scratch.bc);
+        if !prepare_bam {
+            continue;
+        }
 
         let header = chunk.mates[0].header(idx);
         let raw_rid = header
