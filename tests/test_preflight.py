@@ -136,6 +136,39 @@ class PreflightTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "scipy"):
                 check_python_dependencies(config=config)
 
+    def test_broken_anndata_import_is_caught_by_preflight(self):
+        import importlib.machinery
+
+        def find_spec(name):
+            return importlib.machinery.ModuleSpec(name, loader=None)
+
+        def import_module(name):
+            if name == "anndata":
+                raise ModuleNotFoundError("No module named 'pandas.core.index'")
+            return mock.Mock()
+
+        config = {"which_Stage": COUNTING, "make_h5ad": True}
+        with mock.patch("mfsflow.preflight.importlib.util.find_spec", side_effect=find_spec), \
+             mock.patch("mfsflow.preflight.importlib.import_module", side_effect=import_module):
+            with self.assertRaisesRegex(RuntimeError, r"anndata.*pandas\.core\.index"):
+                check_python_dependencies(config=config)
+
+    def test_counting_without_h5ad_ignores_broken_anndata(self):
+        import importlib.machinery
+
+        def find_spec(name):
+            return importlib.machinery.ModuleSpec(name, loader=None)
+
+        def import_module(name):
+            if name == "anndata":
+                raise ModuleNotFoundError("No module named 'pandas.core.index'")
+            return mock.Mock()
+
+        config = {"which_Stage": COUNTING, "make_h5ad": False}
+        with mock.patch("mfsflow.preflight.importlib.util.find_spec", side_effect=find_spec), \
+             mock.patch("mfsflow.preflight.importlib.import_module", side_effect=import_module):
+            check_python_dependencies(config=config)
+
     def test_external_tool_check_accepts_executable_paths(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             tools = {}

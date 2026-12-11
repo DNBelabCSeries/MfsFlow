@@ -1,6 +1,8 @@
 """Runtime preflight checks for dependencies, tools, disk, and references."""
 
 import gzip
+import importlib
+import importlib.machinery
 import importlib.util
 import logging
 import os
@@ -68,12 +70,29 @@ def check_python_dependencies(extra=None, config=None):
                 for name in ("pandas", "scipy", "anndata", "h5py")
             })
     dependencies.update(extra or {})
-    missing = [package for module, package in dependencies.items() if importlib.util.find_spec(module) is None]
+    missing = []
+    unusable = []
+    for module, package in sorted(dependencies.items(), key=lambda item: item[1].lower()):
+        spec = importlib.util.find_spec(module)
+        if spec is None:
+            missing.append(package)
+            continue
+        if isinstance(spec, importlib.machinery.ModuleSpec):
+            try:
+                importlib.import_module(module)
+            except Exception as exc:
+                unusable.append(f"{package} ({type(exc).__name__}: {exc})")
     if missing:
         raise RuntimeError(
             "Missing required Python packages: "
             + ", ".join(sorted(missing))
             + ". Install project dependencies with: python3 -m pip install -r requirements.txt"
+        )
+    if unusable:
+        raise RuntimeError(
+            "Unusable or incompatible Python packages: "
+            + "; ".join(unusable)
+            + ". Upgrade or reinstall project dependencies with: python3 -m pip install -r requirements.txt"
         )
 
 
