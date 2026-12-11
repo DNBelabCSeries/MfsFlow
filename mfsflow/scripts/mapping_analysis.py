@@ -22,6 +22,9 @@ try:
 except ImportError:
     from path_layout import barcode_dir, load_config, stats_dir
 
+from mfsflow.processes import PROCESS_GROUP_OPTIONS, cancel_on_sigterm, terminate_process_groups
+
+
 def config_bool(value):
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "y", "on"}
@@ -305,6 +308,7 @@ def setup_gtf(config, project, out_dir, samtools):
             
     return final_gtf, ""
 
+@cancel_on_sigterm()
 def run_star_pipe(producer_args, star_args, timeout=None, producer_name="stream_corrector"):
     """
     Runs a pipeline: input producer -> STAR.
@@ -329,52 +333,38 @@ def run_star_pipe(producer_args, star_args, timeout=None, producer_name="stream_
             flush=True,
         )
 
-    # Start the argv-based producer without shell interpolation.
-    p1 = subprocess.Popen(producer_args, stdout=subprocess.PIPE)
-
-    # Start Consumer (STAR). argv form keeps paths and user arguments isolated.
+    processes = []
     try:
-        p2 = subprocess.Popen(star_args, stdin=p1.stdout)
-    except Exception:
-        p1.stdout.close()
-        p1.terminate()
-        p1.wait()
+        producer = subprocess.Popen(producer_args, stdout=subprocess.PIPE, **PROCESS_GROUP_OPTIONS)
+        processes.append(producer)
+        try:
+            star = subprocess.Popen(star_args, stdin=producer.stdout, **PROCESS_GROUP_OPTIONS)
+            processes.append(star)
+        finally:
+            producer.stdout.close()
+
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        while True:
+            star_status = star.poll()
+            producer_status = producer.poll()
+            failures = [
+                f"{name} exited with code {status}"
+                for name, status in (("STAR", star_status), (producer_name, producer_status))
+                if status not in (None, 0)
+            ]
+            if failures:
+                raise RuntimeError("Mapping stream failed: " + "; ".join(failures))
+            if star_status == producer_status == 0:
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"Mapping stream timed out after {timeout}s (STAR/{producer_name}). "
+                    "Consider raising performance_opts.mapping_timeout_sec."
+                )
+            time.sleep(0.05)
+    except BaseException:
+        terminate_process_groups(processes, grace=0.1)
         raise
-
-    # Close p1's stdout in this parent process so only p2 holds it
-    p1.stdout.close()
-
-    # Wait for both processes against one deadline. Waiting for STAR with a
-    # timeout and then waiting for the producer indefinitely would still hang
-    # when stream_corrector got stuck after STAR exited.
-    deadline = time.monotonic() + timeout if timeout is not None else None
-
-    def remaining_timeout():
-        if deadline is None:
-            return None
-        return max(0.0, deadline - time.monotonic())
-
-    try:
-        p2.wait(timeout=remaining_timeout())
-        p1.wait(timeout=remaining_timeout())
-    except subprocess.TimeoutExpired:
-        for proc in (p2, p1):
-            if proc.poll() is None:
-                proc.kill()
-        for proc in (p2, p1):
-            proc.wait()
-        raise RuntimeError(
-            f"Mapping stream timed out after {timeout}s (STAR/{producer_name} killed). "
-            "Consider raising performance_opts.mapping_timeout_sec."
-        )
-    
-    failures = []
-    if p2.returncode != 0:
-        failures.append(f"STAR exited with code {p2.returncode}")
-    if p1.returncode != 0:
-        failures.append(f"{producer_name} exited with code {p1.returncode}")
-    if failures:
-        raise RuntimeError("Mapping stream failed: " + "; ".join(failures))
 
 
 def _star_thread_request(star_args):

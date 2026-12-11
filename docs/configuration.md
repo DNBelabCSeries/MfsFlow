@@ -261,6 +261,7 @@ filter_cutoffs:
 | `barcodes.barcode_num` | int | null | Number of top barcodes to use (null = auto-detect) |
 | `barcodes.automatic` | bool | false | Enable automatic barcode selection |
 | `barcodes.BarcodeBinning` | int | 1 | Hamming distance for barcode binning |
+| `barcodes.discovery_min_winner_ratio` | number | null | Optional minimum matched-read ratio over the best eligible candidate of another barcode type in discovery mode. The discovery TSV records the ratio when available. |
 | `barcodes.nReadsperCell` | int | 1 | Minimum reads per cell barcode |
 
 ### Example

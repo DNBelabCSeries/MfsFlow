@@ -428,12 +428,14 @@ def _quickcheck_bams(runtime, paths, unmapped=False):
         if unmapped:
             command.append("-u")
         command.extend(paths)
-        result = subprocess.run(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        try:
+            result = subprocess.run(
+                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"BAM integrity check timed out: {paths[0]} ({len(paths)} file(s))") from exc
+        except OSError as exc:
+            raise RuntimeError(f"Could not run BAM integrity check with {samtools}: {exc}") from exc
         if result.returncode == 0:
             return
         if not unmapped:

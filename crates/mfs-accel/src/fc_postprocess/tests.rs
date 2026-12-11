@@ -157,6 +157,28 @@ fn test_load_gtf_data_reads_concatenated_multi_member_gz() {
 }
 
 #[test]
+fn test_repeated_transcript_id_uses_one_chromosome() {
+    let dir = temp_dir("cross_chromosome_gtf");
+    let gtf = dir.join("genes.gtf");
+    fs::write(
+        &gtf,
+        concat!(
+            "chr2\tT\texon\t200\t319\t.\t-\t.\tgene_id \"G1\"; transcript_id \"T1\";\n",
+            "chr1\tT\texon\t1\t120\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\";\n",
+        ),
+    )
+    .unwrap();
+    let (names, coverage) = load_gtf_data(&gtf, true).unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(coverage.models.len(), 1);
+    assert_eq!(coverage.models[0].length, 120);
+    assert_eq!(coverage.models[0].strand, "-");
+    assert_eq!(coverage.index.len(), 1);
+    assert!(coverage.index.contains_key(&("chr2".to_string(), 0)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_choose_assignment_from_xt_splits_multi_overlap_lists() {
     let mut r1 = Record::new();
     r1.set(

@@ -7,15 +7,17 @@ and shell command execution with error handling.
 """
 
 import os
+import itertools
 import subprocess
-import yaml
 import glob
 import logging
 import math
 import shlex
 import shutil
 
+from mfsflow.config.serialization import load_run_config, persist_run_config
 from mfsflow.path_layout import stats_dir
+from mfsflow.processes import PROCESS_GROUP_OPTIONS, terminate_process_groups
 
 logger = logging.getLogger(__name__)
 
@@ -314,41 +316,28 @@ def split_fastq(
             shell=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            **PROCESS_GROUP_OPTIONS,
             **popen_kwargs,
         )
         return p
 
     next_job_idx = 0
-    
-    while next_job_idx < len(jobs) and len(active_procs) < num_concurrent_jobs:
-        active_procs.append(start_job(next_job_idx))
-        next_job_idx += 1
-        
-    while active_procs:
-        still_active = []
-        failure = None
-        for p in active_procs:
-            if p.poll() is None:
-                still_active.append(p)
-            else:
-                if p.returncode != 0:
-                    failure = p.returncode
-                elif next_job_idx < len(jobs):
-                    still_active.append(start_job(next_job_idx))
-                    next_job_idx += 1
-        if failure is not None:
-            # Terminate any still-running splits before failing so no orphan
-            # processes keep writing into the tmp merge directory.
-            for p in still_active:
-                p.terminate()
-            for p in still_active:
-                p.wait()
-            raise RuntimeError(f"Split command failed with rc={failure}")
-        active_procs = still_active
-        if active_procs:
-            # Avoid visible gaps between short splitting jobs, especially for
-            # many small samplesheet files.
-            time.sleep(0.05)
+    try:
+        while next_job_idx < len(jobs) or active_procs:
+            while next_job_idx < len(jobs) and len(active_procs) < num_concurrent_jobs:
+                active_procs.append(start_job(next_job_idx))
+                next_job_idx += 1
+            for process in list(active_procs):
+                code = process.poll()
+                if code is None:
+                    continue
+                if code != 0:
+                    raise RuntimeError(f"Split command failed with rc={code}")
+                active_procs.remove(process)
+            if active_procs and (next_job_idx == len(jobs) or len(active_procs) >= num_concurrent_jobs):
+                time.sleep(0.05)
+    finally:
+        terminate_process_groups(active_procs)
 
     # Post-process filenames to match fqfilter expectations
     # fqfilter expects: {original_base}{suffix}.gz
@@ -580,7 +569,7 @@ def merge_bam_stats(tmp_dir, project, out_dir, yaml_file, samtools_exec):
     """Merge BAM statistics and detect read layout.
     
     Combines barcode statistics from multiple chunk files and determines
-    read layout (SE/PE) from the first BAM file, updating the YAML configuration.
+    read layout (SE/PE) from raw BAM records, updating the YAML configuration.
     
     Args:
         tmp_dir (str): Directory containing temporary BAM files and stats.
@@ -613,56 +602,37 @@ def merge_bam_stats(tmp_dir, project, out_dir, yaml_file, samtools_exec):
 
     merge_q30_stats(tmp_dir, project, out_dir)
                 
-    # 2. Check Layout
-    bam_files = glob.glob(os.path.join(tmp_dir, f"{project}.*.raw.tagged.bam"))
+    bam_files = sorted(glob.glob(os.path.join(tmp_dir, f"{project}.*.raw.tagged.bam")))
     if not bam_files:
-        logger.info("No BAM files found to check layout.")
-        return
+        logger.info("No raw BAM files found to check read layout.")
+        return None
 
-    first_bam = bam_files[0]
-    
-    # Check flag of first read
-    try:
-        proc = subprocess.Popen(
-            [samtools_exec, 'view', first_bam],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-        line = proc.stdout.readline() if proc.stdout else ""
-        proc.terminate()
-        _, stderr = proc.communicate()
-        
-        if line:
-            parts = line.split('\t')
-            if len(parts) > 1:
-                flag = int(parts[1])
-                layout = "SE" if flag == 4 else "PE"
-                
-                # Update YAML
-                with open(yaml_file, 'r') as f:
-                    ydata = yaml.safe_load(f)
-                
-                ydata['read_layout'] = layout
+    import pysam
 
-                class RunConfigDumper(yaml.SafeDumper):
-                    pass
+    paired_reads = single_reads = 0
+    for path in bam_files:
+        remaining = 1000 - paired_reads - single_reads
+        if remaining == 0:
+            break
+        try:
+            with pysam.AlignmentFile(path, "rb", check_sq=False) as bam:
+                for record in itertools.islice(bam.fetch(until_eof=True), remaining):
+                    if record.is_paired:
+                        paired_reads += 1
+                    else:
+                        single_reads += 1
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"Unable to detect read layout from {path}: {exc}") from exc
 
-                def bool_representer(dumper, value):
-                    return dumper.represent_scalar('tag:yaml.org,2002:bool', 'yes' if value else 'no')
-
-                def none_representer(dumper, _value):
-                    return dumper.represent_scalar('tag:yaml.org,2002:null', '~')
-
-                yaml.add_representer(bool, bool_representer, Dumper=RunConfigDumper)
-                yaml.add_representer(type(None), none_representer, Dumper=RunConfigDumper)
-
-                with open(yaml_file, 'w') as f:
-                    yaml.dump(ydata, f, Dumper=RunConfigDumper, default_flow_style=False, sort_keys=False)
-                logger.info(f"Detected Read Layout: {layout}")
-        elif proc.returncode not in (0, -15):
-            raise RuntimeError(f"samtools view produced no output (rc={proc.returncode}): {stderr.strip()}")
-
-    except Exception as e:
-        logger.error(f"Error checking BAM layout: {e}")
+    if not paired_reads and not single_reads:
+        logger.info("All raw BAM shards are empty. Using the configured read layout.")
+        return None
+    if paired_reads and single_reads:
+        logger.warning("Mixed BAM flags in Filtering: %d paired and %d single-end records.",
+                       paired_reads, single_reads)
+    layout = "PE" if paired_reads else "SE"
+    config = load_run_config(yaml_file)
+    config["read_layout"] = layout
+    persist_run_config(config, yaml_file)
+    logger.info("Detected Read Layout: %s", layout)
+    return layout

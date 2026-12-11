@@ -16,7 +16,9 @@ import logging
 import shutil
 import base64
 import os
+import sys
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from string import Template
 import re
@@ -1559,6 +1561,42 @@ def _file_sha256(path):
     return digest.hexdigest()
 
 
+def _manifest_inputs(config):
+    reads = config.get("sequence_files") or []
+    if isinstance(reads, dict):
+        reads = reads.values()
+    paths = [
+        name.strip()
+        for entry in reads
+        for name in str((entry.get("name") if isinstance(entry, dict) else entry) or "").split(",")
+        if name.strip()
+    ]
+    for group in config.get("fastq_groups") or []:
+        paths.extend(group[key] for key in ("read1", "read2") if group.get(key))
+    gtf = (config.get("reference") or {}).get("GTF_file")
+    if gtf:
+        paths.append(gtf)
+
+    records = []
+    for path in dict.fromkeys(os.path.abspath(path) for path in paths):
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = None
+        records.append({"path": path, "size_bytes": size})
+    return records
+
+
+def _manifest_python_versions():
+    versions = {"python": sys.version.split()[0]}
+    for package in ("pysam", "PyYAML", "numpy", "pandas", "scipy", "anndata", "h5py"):
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            continue
+    return versions
+
+
 def write_run_manifest(outs_dir, project, config, status, report_path, *, counting_execution=None):
     """Write a machine-readable inventory and provenance record for exported outputs."""
     outs_dir = Path(outs_dir)
@@ -1585,7 +1623,9 @@ def write_run_manifest(outs_dir, project, config, status, report_path, *, counti
         "report": Path(report_path).name,
         "analysis_error": config.get("_analysis_error") if status != "success" else None,
         "tool_versions": config.get("tool_versions", {}),
+        "python_versions": _manifest_python_versions(),
         "reference": config.get("reference", {}),
+        "inputs": _manifest_inputs(config),
         "counting_execution": counting_execution or None,
         "artifacts": artifacts,
     }

@@ -16,6 +16,7 @@ from mfsflow.commands import run_stage_cmd as run_timed_stage_cmd
 from mfsflow.config import persist_run_config
 from mfsflow.logging_utils import Tee, log_info
 from mfsflow.preflight import run_preflight
+from mfsflow.processes import cancel_on_sigterm
 from mfsflow.runtime import PipelineRuntime
 from mfsflow.stage_state import invalidate_stage_success, record_stage_success
 from mfsflow.stages import COUNTING, FILTERING, MAPPING, STAGE_ORDER, SUMMARISING
@@ -26,6 +27,7 @@ from mfsflow.stages.statistics import cleanup_statistics_inputs, run_statistics_
 from mfsflow.timer import PipelineTimer
 
 
+@cancel_on_sigterm()
 def run_pipeline_stages(yaml_file):
     """Orchestrate pipeline stages from a generated run_config.yaml.
     

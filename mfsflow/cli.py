@@ -256,33 +256,37 @@ def _resume_existing_run(args, parser):
     from mfsflow.bootstrap import create_output_dirs
     from mfsflow.config import load_run_config, persist_run_config, require_supported_python
     from mfsflow.logging_utils import log_info
+    from mfsflow.runtime import PipelineRuntime
+    from mfsflow.stage_state import validate_resume_inputs
 
     require_supported_python()
     config_path = _resume_config_path(args.outdir)
     if not os.path.isfile(config_path):
         parser.error(f"resume configuration not found: {config_path}")
-    config = load_run_config(config_path)
     processing_dir = os.path.dirname(os.path.dirname(config_path))
-    configured_outdir = os.path.abspath(config.get("out_dir", ""))
-    if configured_outdir != processing_dir:
-        parser.error(
-            f"saved out_dir does not match --outdir: {configured_outdir or '<missing>'} != {processing_dir}"
-        )
-    if args.sample and args.sample != config.get("project"):
-        parser.error(
-            f"--sample {args.sample!r} does not match saved project {config.get('project')!r}"
-        )
+    with OutputRunLock(processing_dir):
+        config = load_run_config(config_path)
+        configured_outdir = os.path.abspath(config.get("out_dir", ""))
+        if configured_outdir != processing_dir:
+            parser.error(
+                f"saved out_dir does not match --outdir: {configured_outdir or '<missing>'} != {processing_dir}"
+            )
+        if args.sample and args.sample != config.get("project"):
+            parser.error(
+                f"--sample {args.sample!r} does not match saved project {config.get('project')!r}"
+            )
 
-    config["which_Stage"] = args.stage
-    config.pop("which_stage", None)
-    if args.threads is not None:
-        config["num_threads"] = args.threads
-    if args.tmpRoot:
-        config.setdefault("performance_opts", {})["tmp_root"] = os.path.abspath(args.tmpRoot)
-    _apply_performance_overrides(config, args)
+        config["which_Stage"] = args.stage
+        config.pop("which_stage", None)
+        if args.threads is not None:
+            config["num_threads"] = args.threads
+        if args.tmpRoot:
+            config.setdefault("performance_opts", {})["tmp_root"] = os.path.abspath(args.tmpRoot)
+        _apply_performance_overrides(config, args)
 
-    create_output_dirs(config)
-    with OutputRunLock(config["out_dir"]):
+        create_output_dirs(config)
+        runtime = PipelineRuntime.from_config(config, config_path, persist_tools=False)
+        validate_resume_inputs(runtime)
         persist_run_config(config, config_path)
         log_info(f"Resuming {config['project']} from {args.stage} using {config_path}.")
         _execute_pipeline(config, config_path)

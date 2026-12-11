@@ -7,6 +7,27 @@ from mfsflow.scripts.run_featurecounts import _best_intron_assignment, load_saf_
 
 
 class SafBuilderTests(unittest.TestCase):
+    def test_same_gene_keeps_exons_and_introns_on_each_chromosome(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gtf = os.path.join(tmpdir, "genes.gtf")
+            with open(gtf, "w") as handle:
+                for chrom, start, end in (
+                    ("chr1", 100, 120), ("chr2", 150, 170),
+                    ("chr1", 200, 220), ("chr2", 300, 330),
+                ):
+                    handle.write(f'{chrom}\tT\texon\t{start}\t{end}\t.\t+\t.\tgene_id "G1";\n')
+
+            saf, names = parse_gtf_and_create_saf(gtf, os.path.join(tmpdir, "sample"))
+            self.assertEqual(names, {"G1": "G1"})
+            with open(saf) as handle:
+                rows = set(handle.read().splitlines()[1:])
+            self.assertEqual(rows, {
+                "G1\tchr1\t100\t120\t+", "G1\tchr1\t200\t220\t+",
+                "G1\tchr2\t150\t170\t+", "G1\tchr2\t300\t330\t+",
+                "G1__INTRON__\tchr1\t121\t199\t+",
+                "G1__INTRON__\tchr2\t171\t299\t+",
+            })
+
     def test_introns_are_clipped_away_from_overlapping_gene_bodies(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             gtf = os.path.join(tmpdir, "genes.gtf")

@@ -195,7 +195,10 @@ def run_barcode_discovery(config, project, analysis_dir, assign_barcodes=True):
         checked.setdefault(rec["candidate_type"], set()).add(rec["candidate_id"])
     bcstats_file = os.path.join(analysis_dir, f"{project}.BCstats.txt")
     report_file = os.path.join(barcode_dir(analysis_dir), f"{project}.barcode_discovery.tsv")
-    selected, selected_records = discover_barcodes(bcstats_file, records, report_file)
+    selected, selected_records = discover_barcodes(
+        bcstats_file, records, report_file,
+        min_winner_ratio=(config.get("barcodes") or {}).get("discovery_min_winner_ratio"),
+    )
     if assign_barcodes:
         pipe_path, summary_path = write_expected_tables(selected_records, config_dir(analysis_dir))
         config["barcodes"]["barcode_file"] = pipe_path

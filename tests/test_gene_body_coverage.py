@@ -16,6 +16,19 @@ from mfsflow.scripts.run_featurecounts import (
 
 
 class GeneBodyCoverageTests(unittest.TestCase):
+    def test_repeated_transcript_id_uses_one_chromosome(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gtf = os.path.join(tmpdir, "genes.gtf")
+            with open(gtf, "w") as handle:
+                handle.write('chr2\tT\texon\t200\t319\t.\t-\t.\tgene_id "G1"; transcript_id "T1";\n')
+                handle.write('chr1\tT\texon\t1\t120\t.\t+\t.\tgene_id "G1"; transcript_id "T1";\n')
+
+            models = load_gene_models(gtf)
+            self.assertEqual(models["G1"]["chrom"], "chr2")
+            self.assertEqual(models["G1"]["length"], 120)
+            self.assertEqual(models["G1"]["exons"], [(200, 320)])
+            self.assertEqual(set(models["__index__"]), {("chr2", 0)})
+
     def test_transcript_body_projection_keeps_strand_orientation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             gtf = os.path.join(tmpdir, "genes.gtf")

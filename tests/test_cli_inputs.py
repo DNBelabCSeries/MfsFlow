@@ -127,7 +127,8 @@ class CliInputTests(unittest.TestCase):
                 threads=None,
                 tmpRoot=None,
             )
-            with mock.patch("mfsflow.cli._execute_pipeline") as execute:
+            with mock.patch("mfsflow.stage_state.validate_resume_inputs"), \
+                 mock.patch("mfsflow.cli._execute_pipeline") as execute:
                 _resume_existing_run(args, build_parser())
 
             resumed = load_run_config(config_path)
@@ -137,6 +138,23 @@ class CliInputTests(unittest.TestCase):
             with open(barcode_path, encoding="utf-8") as handle:
                 self.assertEqual(handle.read(), barcode_content)
             execute.assert_called_once()
+
+    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    def test_resume_with_missing_bams_preserves_saved_config(self):
+        with tempfile.TemporaryDirectory() as root:
+            processing = os.path.join(root, "XPRESS_PROCESSING")
+            config_dir = os.path.join(processing, "config")
+            os.makedirs(config_dir)
+            path = os.path.join(config_dir, "run_config.yaml")
+            saved = {"project": "sample", "out_dir": processing, "which_Stage": "Filtering", "num_threads": 12}
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(saved, handle)
+            args = SimpleNamespace(outdir=root, stage=MAPPING, sample=None, threads=21, tmpRoot=None)
+            with mock.patch("mfsflow.cli._execute_pipeline") as execute, \
+                 self.assertRaisesRegex(RuntimeError, "no non-empty Filtering BAM"):
+                _resume_existing_run(args, build_parser())
+            execute.assert_not_called()
+            self.assertEqual(load_run_config(path), saved)
 
     def test_discover_fastq_pairs_from_directory(self):
         with tempfile.TemporaryDirectory() as tmpdir:

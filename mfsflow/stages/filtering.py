@@ -23,6 +23,7 @@ from mfsflow.bootstrap import run_barcode_discovery
 from mfsflow.config import persist_run_config
 from mfsflow.logging_utils import log_info
 from mfsflow.path_layout import barcode_dir, config_dir, stats_dir
+from mfsflow.processes import PROCESS_GROUP_OPTIONS, terminate_process_groups
 from mfsflow.tool_runtime import resolve_mfs_accel
 
 
@@ -33,9 +34,9 @@ def _wait_for_process_slot(processes, log_path, stage_name):
             code = proc.poll()
             if code is not None:
                 proc.wait()
-                processes.pop(index)
                 if code != 0:
                     raise RuntimeError(f"{stage_name} failed (rc={code}). Check {log_path} for details.")
+                processes.pop(index)
                 return
         time.sleep(0.05)
 
@@ -246,6 +247,7 @@ def _build_rust_streaming_fqfilter_spec(
     tmp_merge_path,
     project,
     threads,
+    stats_tag="stream",
 ):
     """Build a streaming spec reading original FASTQs and sharding to out_bams."""
     base_spec = _build_rust_fqfilter_spec(
@@ -265,8 +267,8 @@ def _build_rust_streaming_fqfilter_spec(
             os.path.join(tmp_merge_path, f"{project}{suffix}.raw.tagged.bam")
             for suffix in chunk_suffixes
         ],
-        "out_bc_stats": os.path.join(tmp_merge_path, f"{project}.stream.BCstats.txt"),
-        "out_q30_stats": os.path.join(tmp_merge_path, f"{project}.stream.Q30stats.txt"),
+        "out_bc_stats": os.path.join(tmp_merge_path, f"{project}.{stats_tag}.BCstats.txt"),
+        "out_q30_stats": os.path.join(tmp_merge_path, f"{project}.{stats_tag}.Q30stats.txt"),
         "read_limit": 0,
         "threads": max(1, int(threads)),
         "command_line": "mfs-accel fqfilter-stream",
@@ -633,18 +635,16 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                             start, end = batch_by_suffix[suffix]
                             cmd.extend(["--direct-fastq", "--group-start", str(start), "--group-end", str(end)])
 
-                    processes.append(subprocess.Popen(cmd, stdout=run_log, stderr=subprocess.STDOUT, env=exec_env))
+                    processes.append(subprocess.Popen(
+                        cmd, stdout=run_log, stderr=subprocess.STDOUT, env=exec_env, **PROCESS_GROUP_OPTIONS,
+                    ))
                     if len(processes) >= max_filter_jobs:
                         _wait_for_filter_slot(processes, runtime.log_path)
 
                 while processes:
                     _wait_for_filter_slot(processes, runtime.log_path)
             finally:
-                for proc in processes:
-                    if proc.poll() is None:
-                        proc.terminate()
-                for proc in processes:
-                    proc.wait()
+                terminate_process_groups(processes)
                 for spec_path in spec_paths:
                     if os.path.exists(spec_path):
                         os.remove(spec_path)
@@ -674,7 +674,11 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
 
     log_info("Merging BAM Stats")
     with timer.section("Filtering: merge BAM stats"):
-        pipeline_modules.merge_bam_stats(tmp_merge_path, project, analysis_dir, yaml_file, samtools)
+        detected_layout = pipeline_modules.merge_bam_stats(
+            tmp_merge_path, project, analysis_dir, yaml_file, samtools,
+        )
+        if detected_layout in ("SE", "PE"):
+            config["read_layout"] = detected_layout
 
     bc_bin_table = os.path.join(barcode_dir(analysis_dir), f"{project}.BCbinning.txt")
     if config.get("barcode_source") == "samplesheet_barcode":
@@ -701,6 +705,7 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
             persist_run_config(config, yaml_file)
         correction_spec = _build_rust_streaming_fqfilter_spec(
             config, chunk_suffixes, tmp_merge_path, project, num_threads,
+            stats_tag="correction",
         )
         enable_fixed_outputs(correction_spec, chunk_suffixes, "out_bams")
         correction_spec["fixed_barcode_split"]["binmap"] = bc_bin_for_correction
@@ -795,6 +800,7 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                                 stdout=run_log,
                                 stderr=subprocess.STDOUT,
                                 env=exec_env,
+                                **PROCESS_GROUP_OPTIONS,
                             )
                         )
                         if len(correct_processes) >= max_correct_jobs:
@@ -803,11 +809,7 @@ def run_filtering_stage(runtime, timer, run_stage_cmd, run_log):
                     while correct_processes:
                         _wait_for_process_slot(correct_processes, runtime.log_path, "correct_BCtag")
                 finally:
-                    for proc in correct_processes:
-                        if proc.poll() is None:
-                            proc.terminate()
-                    for proc in correct_processes:
-                        proc.wait()
+                    terminate_process_groups(correct_processes)
 
                 if drop_unassigned_bc:
                     total_unused_bc = 0

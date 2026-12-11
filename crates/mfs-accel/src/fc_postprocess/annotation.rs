@@ -139,13 +139,9 @@ pub(crate) fn load_gtf_data(
     collect_coverage: bool,
 ) -> Result<(FxHashMap<String, String>, GeneBodyModels)> {
     let mut gene_map: FxHashMap<String, String> = FxHashMap::default();
-    #[derive(Default)]
-    struct TxRaw {
-        chrom: String,
-        strand: String,
-        exons: Vec<(i64, i64)>,
-    }
-    let mut transcripts: FxHashMap<String, FxHashMap<String, TxRaw>> = FxHashMap::default();
+    type TranscriptLocus = (String, String, String);
+    type TranscriptExons = FxHashMap<TranscriptLocus, Vec<(i64, i64)>>;
+    let mut transcripts: FxHashMap<String, TranscriptExons> = FxHashMap::default();
 
     let reader = open_text_reader(gtf_path)?;
     for line_res in reader.lines() {
@@ -206,16 +202,12 @@ pub(crate) fn load_gtf_data(
             };
             let transcript_id =
                 parse_gtf_attr(attributes, "transcript_id").unwrap_or_else(|| gene_id.clone());
-            let tx = transcripts
+            transcripts
                 .entry(gene_id)
                 .or_default()
-                .entry(transcript_id)
-                .or_default();
-            if tx.chrom.is_empty() {
-                tx.chrom = chrom.to_string();
-                tx.strand = strand.to_string();
-            }
-            tx.exons.push((start, end + 1));
+                .entry((transcript_id, chrom.to_string(), strand.to_string()))
+                .or_default()
+                .push((start, end + 1));
         }
     }
 
@@ -234,22 +226,25 @@ pub(crate) fn load_gtf_data(
 
     for (gene_id, tx_by_id) in transcripts {
         let mut best: Option<BestTranscript> = None;
-        for (transcript_id, tx) in tx_by_id {
-            let exons = merge_half_open_intervals(tx.exons);
+        for ((transcript_id, chrom, strand), exons) in tx_by_id {
+            let exons = merge_half_open_intervals(exons);
             let length: i64 = exons.iter().map(|(s, e)| e - s).sum();
             if length < 100 {
                 continue;
             }
             let replace = match &best {
                 None => true,
-                Some(b) => (length, &transcript_id) > (b.length, &b.transcript_id),
+                Some(b) => {
+                    (length, &transcript_id, &chrom, &strand)
+                        > (b.length, &b.transcript_id, &b.chrom, &b.strand)
+                }
             };
             if replace {
                 best = Some(BestTranscript {
                     length,
                     transcript_id,
-                    chrom: tx.chrom,
-                    strand: tx.strand,
+                    chrom,
+                    strand,
                     exons,
                 });
             }

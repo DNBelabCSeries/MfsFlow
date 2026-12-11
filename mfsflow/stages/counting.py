@@ -13,6 +13,34 @@ from mfsflow.scripts.dge_analysis import _as_bool
 from mfsflow.tool_runtime import resolve_mfs_accel
 
 
+def _log_fused_bam_space(input_paths, out_dir, tmp_root, sorted_bam):
+    try:
+        size = sum(os.path.getsize(path) for path in input_paths if os.path.isfile(path))
+        if not size:
+            return
+        # Tagged BAM size varies with compression and tags. Use the compressed
+        # STAR BAM size as a rough estimate for each copy.
+        paths = [(out_dir, "final BAM")]
+        if sorted_bam:
+            paths.append((tmp_root or out_dir, "sort spill"))
+        by_device = {}
+        for path, purpose in paths:
+            device = os.stat(path).st_dev
+            by_device.setdefault(device, (path, []))[1].append(purpose)
+        gibibyte = 1 << 30
+        for path, purposes in by_device.values():
+            free = shutil.disk_usage(path).free
+            estimate = size * len(purposes)
+            label = " + ".join(purposes)
+            prefix = "Warning: " if free < estimate else ""
+            log_info(
+                f"{prefix}Counting disk estimate for {label} at {path}: "
+                f"{estimate / gibibyte:.1f} GiB from STAR BAM size, {free / gibibyte:.1f} GiB free."
+            )
+    except OSError as exc:
+        log_info(f"Warning: Unable to estimate Counting disk space: {exc}")
+
+
 def _clear_previous_counting_outputs(runtime):
     """Remove Counting and downstream outputs while preserving Mapping BAMs."""
     project = runtime.project
@@ -84,13 +112,17 @@ def run_counting_stage(runtime, run_stage_cmd):
         if accelerator:
             try:
                 probe = subprocess.run(
-                    [accelerator, "count-dge", "--help"], capture_output=True, text=True,
+                    [accelerator, "count-dge", "--help"], capture_output=True, text=True, timeout=10,
                 )
-            except OSError as exc:
+            except (OSError, subprocess.TimeoutExpired) as exc:
                 log_info(f"Unable to probe Rust Counting accelerator: {exc}")
             else:
                 if probe.returncode == 0 and "reference_dictionary_validation" in probe.stdout:
                     sorted_bam = _as_bool(config.get("make_sorted_bam"))
+                    if sorted_bam or _as_bool(config.get("make_ub_bam")):
+                        _log_fused_bam_space(
+                            (umi_aligned, int_aligned), analysis_dir, perf_opts.get("tmp_root"), sorted_bam,
+                        )
                     settings = fused_thread_settings(perf_opts, config.get("num_threads", 4), sorted_bam)
                     run_stage_cmd(
                         [

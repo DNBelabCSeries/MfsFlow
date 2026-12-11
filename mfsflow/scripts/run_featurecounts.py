@@ -191,11 +191,7 @@ def load_gene_models(gtf_file):
     orientation.
     """
     print(f"Loading gene models for stats from {gtf_file}...")
-    transcripts = collections.defaultdict(lambda: collections.defaultdict(lambda: {
-        "chrom": None,
-        "strand": ".",
-        "exons": [],
-    }))
+    transcripts = collections.defaultdict(lambda: collections.defaultdict(list))
 
     if not os.path.exists(gtf_file):
         print("Warning: GTF file not found. Coverage stats will be skipped.")
@@ -218,31 +214,30 @@ def load_gene_models(gtf_file):
             transcript_id = _parse_transcript_id(attributes) or gene_id
 
             if gene_id and transcript_id:
-                tx = transcripts[gene_id][transcript_id]
-                tx["chrom"] = chrom
-                tx["strand"] = strand
-                tx["exons"].append((start, end + 1))
+                transcripts[gene_id][(transcript_id, chrom, strand)].append((start, end + 1))
 
     models = {}
     interval_index = collections.defaultdict(list)
     for gene_id, tx_by_id in transcripts.items():
         best = None
-        for transcript_id, tx in tx_by_id.items():
-            exons = _merge_half_open_intervals(tx["exons"])
+        for (transcript_id, chrom, strand), intervals in tx_by_id.items():
+            exons = _merge_half_open_intervals(intervals)
             length = sum(e - s for s, e in exons)
             if length < 100:
                 continue
             candidate = {
                 "gene_id": gene_id,
                 "transcript_id": transcript_id,
-                "chrom": tx["chrom"],
-                "strand": tx["strand"],
+                "chrom": chrom,
+                "strand": strand,
                 "exons": exons,
                 "length": length,
             }
-            candidate["exon_offsets"] = _build_exon_offsets(exons, tx["strand"])
+            candidate["exon_offsets"] = _build_exon_offsets(exons, strand)
             candidate["bin_bounds"] = _build_bin_bounds(length)
-            if best is None or (length, transcript_id) > (best["length"], best["transcript_id"]):
+            if best is None or (length, transcript_id, chrom, strand) > (
+                best["length"], best["transcript_id"], best["chrom"], best["strand"]
+            ):
                 best = candidate
         if best is None:
             continue
@@ -435,6 +430,7 @@ def parse_gtf_and_create_saf(
 
     genes = {}
     gene_id_to_name = {}
+    gene_chromosomes = collections.defaultdict(set)
 
     with open_gtf(gtf_file) as f:
         for line in f:
@@ -471,12 +467,24 @@ def parse_gtf_and_create_saf(
             if gene_id not in gene_id_to_name:
                 gene_id_to_name[gene_id] = gene_name
 
-            if gene_id not in genes:
-                genes[gene_id] = {'chrom': chrom, 'strand': strand, 'exons': []}
+            locus = (gene_id, chrom, strand)
+            gene_chromosomes[gene_id].add(chrom)
+            if locus not in genes:
+                genes[locus] = {'chrom': chrom, 'strand': strand, 'exons': []}
 
-            genes[gene_id]['exons'].append((start, end))
+            genes[locus]['exons'].append((start, end))
 
-    print(f"Loaded {len(genes)} genes. Generating Combined SAF file...")
+    multi_chromosome = sorted(
+        gene_id for gene_id, chromosomes in gene_chromosomes.items() if len(chromosomes) > 1
+    )
+    if multi_chromosome:
+        examples = ", ".join(multi_chromosome[:10])
+        print(
+            f"Warning: {len(multi_chromosome)} gene ID(s) occur on multiple chromosomes "
+            f"({examples}). SAF keeps loci separate and counts share the gene ID.",
+            flush=True,
+        )
+    print(f"Loaded {len(gene_id_to_name)} genes at {len(genes)} loci. Generating Combined SAF file...")
 
     if exon_extension and extension_length > 0:
         print(f"Applying exon extension by {extension_length}bp with {buffer_length}bp buffer...")
@@ -558,9 +566,7 @@ def parse_gtf_and_create_saf(
         f_exon.write(header)
         f_intron.write(header)
 
-        for gene_id, data in genes.items():
-            chrom = data['chrom']
-            strand = data['strand']
+        for (gene_id, chrom, strand), data in genes.items():
             merged = _merge_intervals(data['exons'])
 
             # Write Exons
@@ -569,7 +575,7 @@ def parse_gtf_and_create_saf(
                 f_out.write(line)
                 f_exon.write(line)
 
-            for intron_start, intron_end in introns_by_gene.get(gene_id, []):
+            for intron_start, intron_end in introns_by_gene.get((gene_id, chrom, strand), []):
                 line = f"{gene_id}__INTRON__\t{chrom}\t{intron_start}\t{intron_end}\t{strand}\n"
                 f_out.write(line)
                 f_intron.write(line)

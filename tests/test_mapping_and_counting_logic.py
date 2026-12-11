@@ -314,31 +314,29 @@ class MappingAndCountingLogicTests(unittest.TestCase):
     def test_stream_corrector_failure_fails_mapping_even_when_star_succeeds(self):
         producer = mock.Mock(returncode=7)
         producer.stdout = mock.Mock()
+        producer.poll.return_value = 7
         consumer = mock.Mock(returncode=0)
+        consumer.poll.return_value = 0
         with mock.patch(
             "mfsflow.scripts.mapping_analysis.subprocess.Popen",
             side_effect=[producer, consumer],
-        ) as popen:
+        ) as popen, mock.patch("mfsflow.scripts.mapping_analysis.terminate_process_groups") as cleanup:
             with self.assertRaisesRegex(RuntimeError, "stream_corrector exited with code 7"):
                 run_star_pipe(["python3", "stream_corrector.py"], ["STAR", "--readFilesIn", "/dev/stdin"])
 
         self.assertNotIn("shell", popen.call_args_list[1].kwargs)
+        cleanup.assert_called_once_with([producer, consumer], grace=0.1)
 
     def test_mapping_timeout_kills_star_and_stream_corrector(self):
         producer = mock.Mock(returncode=None)
         producer.stdout = mock.Mock()
         producer.poll.return_value = None
-        producer.wait.side_effect = [None]
         consumer = mock.Mock(returncode=None)
         consumer.poll.return_value = None
-        consumer.wait.side_effect = [
-            subprocess.TimeoutExpired(["STAR"], 0.1),
-            None,
-        ]
         with mock.patch(
             "mfsflow.scripts.mapping_analysis.subprocess.Popen",
             side_effect=[producer, consumer],
-        ):
+        ), mock.patch("mfsflow.scripts.mapping_analysis.terminate_process_groups") as cleanup:
             with self.assertRaisesRegex(RuntimeError, "timed out"):
                 run_star_pipe(
                     ["python3", "stream_corrector.py"],
@@ -346,8 +344,7 @@ class MappingAndCountingLogicTests(unittest.TestCase):
                     timeout=0.1,
                 )
 
-        producer.kill.assert_called_once()
-        consumer.kill.assert_called_once()
+        cleanup.assert_called_once_with([producer, consumer], grace=0.1)
 
     def test_samtools_pipe_rejects_partial_output(self):
         from pathlib import Path

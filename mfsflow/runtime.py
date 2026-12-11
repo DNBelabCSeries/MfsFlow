@@ -45,7 +45,7 @@ class PipelineRuntime:
     tmp_merge_path: str
 
     @classmethod
-    def from_config(cls, config, yaml_file):
+    def from_config(cls, config, yaml_file, *, persist_tools=True):
         """Create a PipelineRuntime instance from configuration dictionary.
         
         Args:
@@ -64,7 +64,8 @@ class PipelineRuntime:
             toolkit_dir = os.path.join(os.path.dirname(os.path.abspath(yaml_file)), toolkit_dir)
         cache_dir = (config.get("performance_opts", {}) or {}).get("tool_cache")
         resolved_tools = resolve_config_tool_paths(config, toolkit_dir, cache_dir=cache_dir)
-        persist_tool_paths(yaml_file, config, resolved_tools)
+        if persist_tools:
+            persist_tool_paths(yaml_file, config, resolved_tools)
         config.update(resolved_tools)
         exec_env = os.environ.copy()
         software_dir = os.path.join(toolkit_dir, "software")

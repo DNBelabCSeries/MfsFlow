@@ -218,6 +218,12 @@ def cell_bc_selection(bccount_df, config):
                 "The pipeline will not fall back to top barcodes for manual/plate/custom modes; "
                 "check barcode position or --manual/--plate selection."
             )
+        if not df['keep'].any():
+            max_reads = int(df.loc[observed_in_whitelist, 'n'].max())
+            raise ValueError(
+                f"None of the {int(observed_in_whitelist.sum())} observed whitelist barcodes reached "
+                f"barcodes.nReadsperCell={min_reads} (maximum observed: {max_reads} reads)."
+            )
 
     elif bc_num is not None:
         # Strategy: Fixed Number
@@ -374,34 +380,23 @@ def fast_hamming_binning(true_bcs, candidate_bcs, threshold=1, threads=1):
                         mapping_list.append((cand, t, 1))
         raw_df = pd.DataFrame(mapping_list, columns=mapping_columns)
     else:
-        print(f"Warning: BarcodeBinning={threshold} may be slow. Consider using 0 or 1 for performance.")
-        true_arr = np.array(sorted(true_set), dtype=object)
-        chunk_size = 2000
-        total_chunks = (len(cand_list) // chunk_size) + 1
-        print(f"Starting binning: {len(true_arr)} True BCs vs {len(cand_list)} Candidate BCs (threshold={threshold})")
-        for i in range(0, len(cand_list), chunk_size):
-            if i % (chunk_size * 10) == 0:
-                print(f"  Processing chunk {i // chunk_size + 1}/{total_chunks}...")
-            for cand in cand_list[i:i+chunk_size]:
-                if len(cand) != bc_len:
-                    continue
-                best = threshold + 1
-                best_matches = []
-                for t in true_arr:
-                    dist = 0
-                    for c1, c2 in zip(cand, t):
-                        if c1 != c2:
-                            dist += 1
-                            if dist > best:
-                                break
-                    if dist < best:
-                        best = dist
-                        best_matches = [t]
-                    elif dist == best:
-                        best_matches.append(t)
+        true_sorted = sorted(true_set)
+        candidates = [barcode for barcode in cand_list if len(barcode) == bc_len]
+        # Limit the temporary comparison array plus its distance reduction.
+        bytes_per_candidate = len(true_sorted) * (bc_len + np.dtype(np.int64).itemsize)
+        chunk_size = max(1, min(4096, (64 << 20) // bytes_per_candidate))
+        # Use fixed-width code points to preserve the character-based distance.
+        dtype = f"U{max(1, bc_len)}"
+        true_codes = np.array(true_sorted, dtype=dtype).view(np.uint32).reshape(len(true_sorted), -1)
+        print(f"Starting binning: {len(true_sorted)} True BCs vs {len(candidates)} Candidate BCs (threshold={threshold})")
+        for start in range(0, len(candidates), chunk_size):
+            block = candidates[start:start + chunk_size]
+            candidate_codes = np.array(block, dtype=dtype).view(np.uint32).reshape(len(block), -1)
+            distances = (candidate_codes[:, None, :] != true_codes[None, :, :]).sum(axis=2)
+            for row, best in enumerate(distances.min(axis=1)):
                 if best <= threshold:
-                    for t in best_matches:
-                        mapping_list.append((cand, t, best))
+                    for index in np.flatnonzero(distances[row] == best):
+                        mapping_list.append((block[row], true_sorted[index], int(best)))
         raw_df = pd.DataFrame(mapping_list, columns=mapping_columns)
     
     if raw_df.empty:

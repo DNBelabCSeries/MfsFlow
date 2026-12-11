@@ -16,6 +16,17 @@ except ImportError:
 
 class BarcodeSelectionTests(unittest.TestCase):
     @unittest.skipIf(pd is None, "pandas is not installed")
+    def test_known_whitelist_reports_observed_barcodes_below_threshold(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            whitelist = os.path.join(tmpdir, "expect_barcode.tsv")
+            with open(whitelist, "w") as handle:
+                handle.write("AAAA\n")
+            counts = pd.DataFrame({"XC": ["AAAA", "AAAT"], "n": [2, 100]})
+            config = {"barcodes": {"barcode_file": whitelist, "nReadsperCell": 10}}
+            with self.assertRaisesRegex(ValueError, r"nReadsperCell=10.*maximum observed: 2"):
+                cell_bc_selection(counts, config)
+
+    @unittest.skipIf(pd is None, "pandas is not installed")
     def test_known_whitelist_does_not_fallback_to_top_barcodes(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             whitelist = os.path.join(tmpdir, "expect_barcode.tsv")

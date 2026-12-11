@@ -8,8 +8,10 @@ barcode discovery from sequencing data statistics.
 
 import os
 import collections
+import math
 
 import yaml
+from mfsflow.logging_utils import log_info
 
 
 def build_expected_records(script_dir, sample_type=None, sample_ids=None):
@@ -68,7 +70,10 @@ def write_expected_tables(records, config_dir):
     return pipe_path, summary_path
 
 
-def discover_barcodes(bcstats_file, records, out_file, max_hamming=1, min_unique_barcodes=2, min_fraction=0.2):
+def discover_barcodes(
+    bcstats_file, records, out_file, max_hamming=1, min_unique_barcodes=2, min_fraction=0.2,
+    *, min_winner_ratio=None,
+):
     """Discover barcode candidates from observed barcode statistics.
     
     Compares observed barcodes against expected records, allowing for
@@ -81,6 +86,7 @@ def discover_barcodes(bcstats_file, records, out_file, max_hamming=1, min_unique
         max_hamming (int, optional): Maximum Hamming distance for matching. Defaults to 1.
         min_unique_barcodes (int, optional): Minimum unique barcodes for a candidate. Defaults to 2.
         min_fraction (float, optional): Minimum fraction of reads for a candidate. Defaults to 0.2.
+        min_winner_ratio (float, optional): Minimum matched-read ratio over the best eligible candidate of another type.
         
     Returns:
         tuple: (selected_candidates, selected_records).
@@ -98,6 +104,7 @@ def discover_barcodes(bcstats_file, records, out_file, max_hamming=1, min_unique
         max_hamming=max_hamming,
         min_unique_barcodes=min_unique_barcodes,
         min_fraction=min_fraction,
+        min_winner_ratio=min_winner_ratio,
     )
 
 
@@ -108,10 +115,19 @@ def discover_barcodes_from_counts(
     max_hamming=1,
     min_unique_barcodes=2,
     min_fraction=0.2,
+    *,
+    min_winner_ratio=None,
 ):
     """Discover barcode candidates from observed barcode counts."""
     if not observed:
         raise ValueError("No barcode counts found")
+    if min_winner_ratio is not None:
+        try:
+            min_winner_ratio = float(min_winner_ratio)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("discovery_min_winner_ratio must be a finite number >= 1") from exc
+        if not math.isfinite(min_winner_ratio) or min_winner_ratio < 1:
+            raise ValueError("discovery_min_winner_ratio must be a finite number >= 1")
 
     exact = collections.defaultdict(list)
     masked = collections.defaultdict(list)
@@ -190,7 +206,31 @@ def discover_barcodes_from_counts(
     summaries.sort(key=lambda x: (-x["matched_reads"], -x["matched_expected_barcodes"], _candidate_type_rank(x["candidate_type"]), x["candidate_id"]))
 
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
-    _write_discovery_report(out_file, summaries, match_rows)
+    selected = _select_candidates(summaries, min_unique_barcodes, min_fraction)
+    confidence = None
+    ratio = None
+    if selected:
+        winner = selected[0]
+        other = next((
+            row for row in summaries
+            if row["candidate_type"] != winner["candidate_type"]
+            and row["matched_expected_barcodes"] >= min_unique_barcodes
+        ), None)
+        other_reads = other["matched_reads"] if other else 0
+        ratio = winner["matched_reads"] / other_reads if other_reads else None
+        confidence = {
+            "winner": f"{winner['candidate_type']}:{winner['candidate_id']}",
+            "winner_reads": winner["matched_reads"],
+            "other_type_candidate": f"{other['candidate_type']}:{other['candidate_id']}" if other else "",
+            "other_type_reads": other_reads,
+            "winner_ratio": ratio,
+        }
+        log_info(
+            f"Barcode discovery confidence: {confidence['winner']} ({confidence['winner_reads']} reads), "
+            f"other type: {confidence['other_type_candidate'] or 'none eligible'} ({other_reads} reads), "
+            f"matched-read ratio: {f'{ratio:.3f}' if ratio is not None else 'n/a'}."
+        )
+    _write_discovery_report(out_file, summaries, match_rows, confidence=confidence)
 
     if summaries:
         best = summaries[0]
@@ -211,11 +251,16 @@ def discover_barcodes_from_counts(
                 f"See discovery report: {out_file}"
             )
 
-    selected = _select_candidates(summaries, min_unique_barcodes, min_fraction)
     if not selected:
         raise ValueError(
             "Barcode discovery found no confident candidate. "
             f"See discovery report: {out_file}"
+        )
+
+    if min_winner_ratio is not None and ratio is not None and ratio < min_winner_ratio:
+        raise ValueError(
+            f"Barcode discovery ratio {ratio:.3f} is below the configured minimum {min_winner_ratio:g}. "
+            f"Use --manual or --plate to select the barcode set. See {out_file}"
         )
 
     selected_keys = {(row["candidate_type"], row["candidate_id"]) for row in selected}
@@ -311,7 +356,7 @@ def _candidate_type_rank(candidate_type):
     return {"manual": 0, "auto": 1}.get(candidate_type, 2)
 
 
-def _write_discovery_report(out_file, summaries, match_rows):
+def _write_discovery_report(out_file, summaries, match_rows, *, confidence=None):
     with open(out_file, "w") as handle:
         print("[summary]", file=handle)
         print("candidate_type\tcandidate_id\tmatched_reads\texact_reads\thamming1_reads\tmatched_observed_barcodes\tmatched_expected_barcodes", file=handle)
@@ -328,6 +373,10 @@ def _write_discovery_report(out_file, summaries, match_rows):
                 )),
                 file=handle,
             )
+        if confidence is not None:
+            print("\n[confidence]", file=handle)
+            print("\t".join(confidence), file=handle)
+            print("\t".join(str(value) if value is not None else "" for value in confidence.values()), file=handle)
         print("\n[matches]", file=handle)
         print("candidate_type\tcandidate_id\twellID\tbarcode_type\tobserved_barcode\texpected_barcode\thamming\treads", file=handle)
         for row in sorted(match_rows, key=lambda x: (-x["reads"], x["candidate_type"], x["candidate_id"], x["wellID"])):

@@ -5,10 +5,26 @@ import unittest
 from unittest import mock
 
 sys.modules.setdefault("yaml", mock.Mock())
-from mfsflow.barcode_discovery import discover_barcodes, write_expected_tables
+from mfsflow.barcode_discovery import discover_barcodes, discover_barcodes_from_counts, write_expected_tables
 
 
 class BarcodeDiscoveryTests(unittest.TestCase):
+    def test_close_other_type_is_reported_and_only_rejected_with_configured_ratio(self):
+        observed = {"AAAA": 100, "CCCC": 50, "GGGG": 70, "TTTT": 50}
+        records = [
+            {"candidate_type": kind, "candidate_id": "1", "wellID": kind, "barcode": barcode, "barcode_type": "umi"}
+            for kind, barcodes in (("manual", ("AAAA", "CCCC")), ("auto", ("GGGG", "TTTT")))
+            for barcode in barcodes
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            report = os.path.join(root, "discovery.tsv")
+            selected, _ = discover_barcodes_from_counts(observed, records, report)
+            self.assertEqual(selected[0]["candidate_type"], "manual")
+            with open(report) as handle:
+                self.assertIn("manual:1\t150\tauto:1\t120\t1.25", handle.read())
+            with self.assertRaisesRegex(ValueError, "ratio 1.250 is below"):
+                discover_barcodes_from_counts(observed, records, report, min_winner_ratio=2)
+
     def test_discover_selects_best_candidate_and_writes_selected_tables(self):
         records = [
             {

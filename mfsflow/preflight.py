@@ -35,6 +35,7 @@ TOOL_VERSION_ARGS = {
     "seqkit": ("version",),
     "STAR": ("--version",),
     "featureCounts": ("-v",),
+    "mfs-accel": ("--version",),
 }
 
 
@@ -240,6 +241,20 @@ def check_external_tools(config):
                 )
                 config["seqkit_exec"] = ""
                 versions["seqkit"] = "unusable (GNU split fallback)"
+    if remaining.intersection((FILTERING, COUNTING)):
+        from mfsflow.tool_runtime import resolve_mfs_accel
+
+        try:
+            accelerator = resolve_mfs_accel(config)
+            if accelerator:
+                versions["mfs-accel_path"] = accelerator
+                versions["mfs-accel"] = _probe_tool("mfs-accel", accelerator)
+            else:
+                versions.pop("mfs-accel_path", None)
+                versions["mfs-accel"] = "unavailable"
+        except (OSError, RuntimeError) as exc:
+            versions["mfs-accel"] = "unusable"
+            logger.warning("Could not run the mfs-accel preflight probe: %s", exc)
     config["tool_versions"] = versions
     return versions
 

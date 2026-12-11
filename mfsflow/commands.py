@@ -5,6 +5,7 @@ import time
 from collections import deque
 
 from mfsflow.logging_utils import log_error, log_info
+from mfsflow.processes import PROCESS_GROUP_OPTIONS, terminate_process_groups
 from mfsflow.timer import format_duration, resource_usage_details, resource_usage_snapshot
 
 
@@ -16,10 +17,18 @@ def run_stage_cmd(cmd, stage_name, run_log, exec_env, timer, log_path, shell=Fal
         cmd_str = str(cmd)
     start = time.perf_counter()
     usage_start = resource_usage_snapshot()
-    res = subprocess.run(cmd, stdout=run_log, stderr=subprocess.STDOUT, shell=shell, env=exec_env)
+    process = subprocess.Popen(
+        cmd, stdout=run_log, stderr=subprocess.STDOUT, shell=shell, env=exec_env, **PROCESS_GROUP_OPTIONS,
+    )
+    try:
+        status = process.wait()
+    except BaseException:
+        terminate_process_groups([process])
+        raise
     duration = time.perf_counter() - start
     resource_details = resource_usage_details(usage_start)
-    if res.returncode != 0:
+    if status != 0:
+        terminate_process_groups([process])
         timer.record(
             stage_name,
             "failed",
@@ -31,10 +40,10 @@ def run_stage_cmd(cmd, stage_name, run_log, exec_env, timer, log_path, shell=Fal
         try:
             with open(log_path, "r") as lr:
                 tail = "".join(deque(lr, maxlen=30))
-                log_error(f"{stage_name} failed (rc={res.returncode}). Last 30 lines of log ({log_path}):\n{tail}")
+                log_error(f"{stage_name} failed (rc={status}). Last 30 lines of log ({log_path}):\n{tail}")
         except Exception:
             pass
-        raise RuntimeError(f"{stage_name} failed with exit code {res.returncode}.")
+        raise RuntimeError(f"{stage_name} failed with exit code {status}.")
     timer.record(
         stage_name,
         "ok",
