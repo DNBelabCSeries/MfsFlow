@@ -142,7 +142,7 @@ mfsflow \
 | `--sample` | New run | Project/sample name used for output naming |
 | `--outdir` | No | Project root for a new run; creates `XPRESS_PROCESSING/` and `outs/` (default: `./<sample_name>`). Resume also accepts the `XPRESS_PROCESSING/` directory |
 | `--threads` | No | Worker threads (new-run default: 30; resume uses the saved value unless overridden) |
-| `--tmpRoot` | No | Temporary root for intermediate files (e.g., `/dev/shm`) |
+| `--tmpRoot` | No | Temporary root for intermediate files (prefer a node-local SSD) |
 | `--stage` | No | Start stage: Filtering, Mapping, Counting, or Summarising. New runs must use Filtering; later stages require `--resume` |
 | `--resume` | No | Reuse the saved run configuration; requires `--outdir` and an explicit `--stage` |
 | `--plate` | No | Use the built-in automatic plate barcode list for a plate ID (mutually exclusive with `--manual`, `--expectBarcode`) |
@@ -284,10 +284,10 @@ mfsflow \
   --plate 1 \
   --outdir /output/Sample01 \
   --threads 20 \
-  --tmpRoot /dev/shm
+  --tmpRoot /local/scratch
 ```
 
-**Note**: Using `/dev/shm` can significantly speed up I/O-intensive operations but requires sufficient RAM.
+**Note**: Choose an available node-local directory. Memory-backed scratch such as `/dev/shm` consumes job memory and disables bucket sorting. See [temporary storage](configuration.md#choosing-a-temporary-directory).
 
 ## Understanding Barcode Modes
 

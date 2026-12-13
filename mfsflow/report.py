@@ -1519,6 +1519,7 @@ def export_diagnostics_to_outs(sample_outdir, outs_dir, project, include_config=
     fixed_files = [
         (sample_outdir / "logs" / "pipeline.log", diagnostic_root / "logs" / "pipeline.log"),
         (sample_outdir / "logs" / "pipeline_timing.tsv", diagnostic_root / "logs" / "pipeline_timing.tsv"),
+        (sample_outdir / "logs" / "pipeline_resources.tsv", diagnostic_root / "logs" / "pipeline_resources.tsv"),
         (sample_outdir / f"{project}.BCstats.txt", diagnostic_root / "barcodes" / f"{project}.BCstats.txt"),
     ]
     for src, dst in fixed_files:

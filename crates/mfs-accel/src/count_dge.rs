@@ -9,8 +9,8 @@ use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
 use crate::dge::{
-    cluster_barcodes, summarize_exon_intron, write_json_atomic, write_sparse_matrix,
-    CellMatrixStats, ClusteredUmis,
+    cluster_barcodes, summarize_exon_intron, write_json_atomic,
+    write_sparse_matrix_with_additional, CellMatrixStats, ClusteredUmis,
 };
 use crate::fc_postprocess::{load_gtf_data, GeneBodyModels};
 
@@ -20,6 +20,7 @@ mod bam_output;
 mod fragment;
 mod pass1;
 mod read_stats;
+mod sort_space;
 #[cfg(test)]
 mod tests;
 mod writeback;
@@ -33,7 +34,7 @@ use read_stats::write_read_stats;
 
 #[derive(Args, Debug, Clone)]
 pub struct CountDgeArgs {
-    /// JSON spec for STAR BAMs and outputs (supports ordered_parallel_counting, defer_coverage_sampling, reference_dictionary_validation, and bam_sort_memory_mb/bam_sort_threads)
+    /// JSON spec for STAR BAMs and outputs (supports sort_space_check, ordered_parallel_counting, defer_coverage_sampling, reference_dictionary_validation, auto_sort_limit_mb and bam_sort_memory_mb/bam_sort_threads)
     #[arg(long)]
     pub spec: PathBuf,
 }
@@ -85,6 +86,7 @@ struct CountDgeSpec {
     tmp_root: Option<PathBuf>,
     bam_sort_threads: Option<NonZeroUsize>,
     bam_sort_memory_mb: Option<NonZeroUsize>,
+    auto_sort_limit_mb: Option<NonZeroUsize>,
     #[serde(default = "default_threads")]
     threads: usize,
 }
@@ -234,7 +236,6 @@ pub fn run(args: CountDgeArgs) -> Result<()> {
         mut coverage,
         read_exon,
         read_intron,
-        read_inex,
         per_bc_pass1,
     } = merge_input_counts(&spec, pass1_states);
 
@@ -269,22 +270,31 @@ pub fn run(args: CountDgeArgs) -> Result<()> {
 
     let expression_root = spec.out_dir.join("expression");
     type MatrixCountTable = FxHashMap<usize, FxHashMap<usize, u64>>;
-    let mut matrix_jobs: Vec<(&MatrixCountTable, String)> = vec![
-        (&umi_exon_counts, format!("{}.exon.umi", spec.project)),
-        (&read_exon, format!("{}.exon.read", spec.project)),
+    let mut matrix_jobs: Vec<(&MatrixCountTable, Option<&MatrixCountTable>, String)> = vec![
+        (&umi_exon_counts, None, format!("{}.exon.umi", spec.project)),
+        (&read_exon, None, format!("{}.exon.read", spec.project)),
     ];
     if spec.count_introns {
-        matrix_jobs.push((&umi_intron_counts, format!("{}.intron.umi", spec.project)));
-        matrix_jobs.push((&umi_inex_counts, format!("{}.inex.umi", spec.project)));
-        matrix_jobs.push((&read_intron, format!("{}.intron.read", spec.project)));
-        matrix_jobs.push((&read_inex, format!("{}.inex.read", spec.project)));
+        matrix_jobs.push((
+            &umi_intron_counts,
+            None,
+            format!("{}.intron.umi", spec.project),
+        ));
+        matrix_jobs.push((&umi_inex_counts, None, format!("{}.inex.umi", spec.project)));
+        matrix_jobs.push((&read_intron, None, format!("{}.intron.read", spec.project)));
+        matrix_jobs.push((
+            &read_exon,
+            Some(&read_intron),
+            format!("{}.inex.read", spec.project),
+        ));
     }
     pool.install(|| {
         matrix_jobs
             .par_iter()
-            .try_for_each(|(counts, subdir_name)| {
-                write_sparse_matrix(
+            .try_for_each(|(counts, additional_counts, subdir_name)| {
+                write_sparse_matrix_with_additional(
                     counts,
+                    *additional_counts,
                     &spec.genes,
                     &spec.barcodes,
                     &expression_root,
@@ -309,7 +319,6 @@ pub fn run(args: CountDgeArgs) -> Result<()> {
     drop((
         read_exon,
         read_intron,
-        read_inex,
         umi_exon_counts,
         umi_intron_counts,
         umi_inex_counts,

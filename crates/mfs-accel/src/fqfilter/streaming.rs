@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
@@ -10,9 +10,10 @@ use rustc_hash::FxHashMap;
 
 use super::bam_output::bgzf_workers_per_file;
 use super::{
-    fixed_barcode_corrector, process_mate_chunk_slice, stream_group_chunks, write_flat_batch,
-    BamOutput, BamWriteScratch, FlatBamBatch, FqfilterStreamArgs, FqfilterStreamSpec,
-    MateGroupChunk, Q30Counters, DEFAULT_CHUNK_RECORDS,
+    fixed_barcode_corrector, new_fastq_chunk_pool, process_mate_chunk_slice, recycle_mate_group,
+    stream_group_chunks, write_flat_batch, BamOutput, BamWriteScratch, FastqChunkPool,
+    FlatBamBatch, FqfilterStreamArgs, FqfilterStreamSpec, MateGroupChunk, Q30Counters,
+    DEFAULT_CHUNK_RECORDS,
 };
 
 const STREAM_SUB_SLICE_SIZE: usize = 2048;
@@ -20,6 +21,7 @@ const STREAM_SUB_SLICE_SIZE: usize = 2048;
 fn read_all_groups(
     spec: &FqfilterStreamSpec,
     parallel_mates: bool,
+    recycle_pool: &FastqChunkPool,
     mut on_chunk: impl FnMut(MateGroupChunk) -> Result<bool>,
 ) -> Result<()> {
     let mut total = 0usize;
@@ -37,6 +39,7 @@ fn read_all_groups(
             DEFAULT_CHUNK_RECORDS,
             parallel_mates,
             remaining,
+            recycle_pool,
             |chunk| {
                 keep_reading = on_chunk(chunk)?;
                 Ok(keep_reading)
@@ -161,9 +164,10 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
 
     let mut bc_stats: FxHashMap<Vec<u8>, u64> = FxHashMap::default();
     let mut q30_counters = Q30Counters::default();
+    let fastq_chunk_pool = new_fastq_chunk_pool();
     let mut shard_idx = 0usize;
     let shard_count = writers.len();
-    let mut consume_chunk = |chunk: MateGroupChunk,
+    let mut consume_chunk = |chunk: &MateGroupChunk,
                              write: &mut dyn FnMut(usize, FlatBamBatch) -> Result<()>|
      -> Result<()> {
         let len = chunk.len();
@@ -173,7 +177,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
         let process_slice = |start: usize| {
             let end = (start + STREAM_SUB_SLICE_SIZE).min(len);
             process_mate_chunk_slice(
-                &chunk,
+                chunk,
                 start..end,
                 &spec.base_definitions,
                 &spec.patterns,
@@ -212,20 +216,24 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
     if writer_workers == 0 {
         let mut scratch = BamWriteScratch::default();
         if reader_threads == 0 {
-            read_all_groups(&spec, false, |chunk| {
-                consume_chunk(chunk, &mut |shard, batch| {
+            read_all_groups(&spec, false, &fastq_chunk_pool, |chunk| {
+                consume_chunk(&chunk, &mut |shard, batch| {
                     write_flat_batch(&mut writers[shard], &mut scratch, &batch)
                 })?;
+                recycle_mate_group(&fastq_chunk_pool, chunk);
                 Ok(true)
             })?;
         } else {
             std::thread::scope(|scope| -> Result<()> {
                 let (reader_tx, reader_rx) = mpsc::sync_channel::<Result<MateGroupChunk>>(4);
                 let spec_ref = &spec;
+                let reader_pool = Arc::clone(&fastq_chunk_pool);
                 let reader = scope.spawn(move || {
-                    if let Err(err) = read_all_groups(spec_ref, parallel_mates, |chunk| {
-                        Ok(reader_tx.send(Ok(chunk)).is_ok())
-                    }) {
+                    if let Err(err) =
+                        read_all_groups(spec_ref, parallel_mates, &reader_pool, |chunk| {
+                            Ok(reader_tx.send(Ok(chunk)).is_ok())
+                        })
+                    {
                         let _ = reader_tx.send(Err(err));
                     }
                 });
@@ -233,12 +241,13 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
                 for item in reader_rx {
                     match item {
                         Ok(chunk) => {
-                            if let Err(err) = consume_chunk(chunk, &mut |shard, batch| {
+                            if let Err(err) = consume_chunk(&chunk, &mut |shard, batch| {
                                 write_flat_batch(&mut writers[shard], &mut scratch, &batch)
                             }) {
                                 process_res = Err(err);
                                 break;
                             }
+                            recycle_mate_group(&fastq_chunk_pool, chunk);
                         }
                         Err(err) => {
                             process_res = Err(err);
@@ -276,8 +285,9 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
 
             let (reader_tx, reader_rx) = mpsc::sync_channel::<Result<MateGroupChunk>>(4);
             let spec_ref = &spec;
+            let reader_pool = Arc::clone(&fastq_chunk_pool);
             let reader = scope.spawn(move || {
-                if let Err(err) = read_all_groups(spec_ref, parallel_mates, |chunk| {
+                if let Err(err) = read_all_groups(spec_ref, parallel_mates, &reader_pool, |chunk| {
                     Ok(reader_tx.send(Ok(chunk)).is_ok())
                 }) {
                     let _ = reader_tx.send(Err(err));
@@ -288,7 +298,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
             for item in reader_rx {
                 match item {
                     Ok(chunk) => {
-                        if let Err(err) = consume_chunk(chunk, &mut |shard, batch| {
+                        if let Err(err) = consume_chunk(&chunk, &mut |shard, batch| {
                             shard_txs[shard % writer_workers]
                                 .send((shard / writer_workers, batch))
                                 .map_err(|_| anyhow::anyhow!("fqfilter-stream writer stopped"))
@@ -296,6 +306,7 @@ pub fn run_stream(args: FqfilterStreamArgs) -> Result<()> {
                             processing = Err(err);
                             break;
                         }
+                        recycle_mate_group(&fastq_chunk_pool, chunk);
                     }
                     Err(err) => {
                         processing = Err(err);

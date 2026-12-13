@@ -1,12 +1,16 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
 use flate2::read::MultiGzDecoder;
 
 pub(super) const DEFAULT_CHUNK_RECORDS: usize = 8192;
+const MAX_REUSABLE_FASTQ_CHUNKS: usize = 2;
+const MAX_REUSABLE_FASTQ_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) type FastqChunkPool = Arc<Mutex<Vec<FlatFastqChunk>>>;
 
 #[derive(Clone, Copy)]
 pub(super) struct FastqSpan {
@@ -47,6 +51,21 @@ pub(super) struct MateGroupChunk {
     pub(super) fixed_bc: Option<String>,
 }
 
+pub(super) fn new_fastq_chunk_pool() -> FastqChunkPool {
+    Arc::new(Mutex::new(Vec::with_capacity(MAX_REUSABLE_FASTQ_CHUNKS)))
+}
+
+pub(super) fn recycle_mate_group(pool: &FastqChunkPool, chunk: MateGroupChunk) {
+    let mut recycled = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for mate in chunk.mates {
+        if recycled.len() < MAX_REUSABLE_FASTQ_CHUNKS
+            && mate.buf.capacity() <= MAX_REUSABLE_FASTQ_BUFFER_BYTES
+        {
+            recycled.push(mate);
+        }
+    }
+}
+
 impl MateGroupChunk {
     pub(super) fn len(&self) -> usize {
         self.mates.first().map_or(0, FlatFastqChunk::len)
@@ -79,9 +98,25 @@ fn read_flat_fastq_chunk(
     max_records: usize,
     start_record: usize,
     plus_buf: &mut Vec<u8>,
+    pool: &FastqChunkPool,
 ) -> Result<Option<FlatFastqChunk>> {
-    let mut buf = Vec::with_capacity(max_records * 256);
-    let mut spans = Vec::with_capacity(max_records);
+    let recycled = pool
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .pop();
+    let (mut buf, mut spans) = recycled.map_or_else(
+        || {
+            (
+                Vec::with_capacity(max_records * 256),
+                Vec::with_capacity(max_records),
+            )
+        },
+        |mut chunk| {
+            chunk.buf.clear();
+            chunk.spans.clear();
+            (chunk.buf, chunk.spans)
+        },
+    );
 
     for offset in 0..max_records {
         let record_number = start_record + offset;
@@ -269,6 +304,7 @@ pub(super) fn stream_group_chunks(
     chunk_records: usize,
     parallel_mates: bool,
     remaining_limit: Option<usize>,
+    pool: &FastqChunkPool,
     mut on_chunk: impl FnMut(MateGroupChunk) -> Result<bool>,
 ) -> Result<usize> {
     if files.is_empty() || remaining_limit == Some(0) {
@@ -299,6 +335,7 @@ pub(super) fn stream_group_chunks(
                     limit,
                     start_record,
                     &mut plus_buf,
+                    pool,
                 )?);
             }
             let Some(mates) = align_chunk_pair(raw, &labels)? else {
@@ -325,6 +362,7 @@ pub(super) fn stream_group_chunks(
             rxs.push(rx);
             let path = path.as_path();
             let label = label.as_str();
+            let pool = Arc::clone(pool);
             handles.push(scope.spawn(move || {
                 let mut reader = match open_fastq_reader(path) {
                     Ok(r) => r,
@@ -348,6 +386,7 @@ pub(super) fn stream_group_chunks(
                         limit,
                         start_record,
                         &mut plus_buf,
+                        &pool,
                     ) {
                         Ok(Some(chunk)) => {
                             let n = chunk.len();

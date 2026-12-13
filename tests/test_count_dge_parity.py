@@ -126,7 +126,7 @@ class CountDgeParityTests(unittest.TestCase):
     def count(
         self, directory, fusion, distance, swapped=False, supplementary=False,
         coverage_target=0, multi_overlap=False, samtools=SAMTOOLS, threads=2, repeats=1,
-        job_memory_mib=None, r2_only=False,
+        job_memory_mib=None, r2_only=False, tmp_root=None,
     ):
         self.inputs(directory, swapped, supplementary, multi_overlap, repeats, r2_only=r2_only)
         profile_writeback = fusion and (distance == 1 or coverage_target > 0)
@@ -142,6 +142,8 @@ class CountDgeParityTests(unittest.TestCase):
         }
         if fusion and distance == 1:
             config["performance_opts"].update(bam_sort_threads=1, bam_sort_memory_mb=2)
+        if tmp_root:
+            config["performance_opts"]["tmp_root"] = tmp_root
         yaml_file = directory / "config/run.yaml"
         yaml_file.write_text(json.dumps(config))
         env = os.environ.copy()
@@ -161,6 +163,9 @@ class CountDgeParityTests(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True, env=env)
             if result.returncode:
                 raise RuntimeError(result.stdout + result.stderr)
+            if tmp_root == "/dev/shm":
+                self.assertIn("using piped sort", result.stderr)
+                self.assertNotIn("chromosome-bucketed mode", result.stderr)
             if fusion and distance == 1:
                 self.assertIn("BAM sort: -@ 1, memory per sorting thread: 2 MiB", result.stderr)
             if job_memory_mib is not None and distance == 0:
@@ -229,6 +234,46 @@ class CountDgeParityTests(unittest.TestCase):
                     return [record.to_string() for record in bam.fetch("chr1")]
 
             self.assertEqual(records(serial), records(parallel))
+
+    def test_bucket_sort_matches_pipe_including_reverse_unplaced(self):
+        import pysam
+        from unittest.mock import patch
+
+        initial = self.inputs
+
+        def mixed(directory, *args, **kwargs):
+            initial(directory, *args, **kwargs)
+            path = next(directory.glob("*umi.Aligned.out.bam"))
+            temp = path.with_suffix(".mixed.bam")
+            with pysam.AlignmentFile(path) as source, pysam.AlignmentFile(temp, "wb", template=source) as out:
+                for record in source:
+                    out.write(record)
+                for index, flag in enumerate((4, 20, 4, 20, 0)):
+                    rec = pysam.AlignedSegment()
+                    rec.query_name = f"extra{index}"
+                    rec.query_sequence = "AAAA"
+                    rec.flag = flag
+                    if flag == 0:
+                        rec.reference_id = 1
+                        rec.reference_start = 2
+                        rec.cigarstring = "4M"
+                    out.write(rec)
+            os.replace(temp, path)
+
+        results = []
+        with TemporaryDirectory() as tmp, patch.object(self, "inputs", mixed):
+            for mode in ("0", "1", "tmpfs"):
+                directory = Path(tmp) / mode
+                with patch.dict(os.environ, MFSFLOW_BUCKET_SORT="1" if mode == "tmpfs" else mode):
+                    self.count(directory, True, 1, threads=12, repeats=950,
+                               tmp_root="/dev/shm" if mode == "tmpfs" else None)
+                with pysam.AlignmentFile(directory / FINAL_BAM) as bam:
+                    records = [r.to_string() for r in bam]
+                    self.assertEqual(len(records), 13305)
+                    self.assertEqual(len(list(bam.fetch("chr2"))), 1)
+                results.append((self.outputs(directory), records))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
 
     def test_sort_writes_bai_inline_or_uses_compatibility_fallback(self):
         import pysam

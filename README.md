@@ -231,7 +231,7 @@ mfsflow \
   --plate 1 \
   --outdir /path/to/output \
   --threads 20 \
-  --tmpRoot /dev/shm
+  --tmpRoot /local/scratch
 ```
 
 

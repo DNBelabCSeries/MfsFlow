@@ -123,6 +123,33 @@ pub(super) fn assign_fragment<'a>(
     }
 }
 
+// For unusually distant mates, keep a BGZF virtual offset instead of a full BAM
+// record. A separate cursor leaves the sequential decompressor undisturbed.
+enum PendingMate {
+    Resident(Box<Record>),
+    Offset(i64),
+}
+
+impl PendingMate {
+    fn load(self, path: &Path, cursor: &mut Option<Reader>) -> Result<Record> {
+        match self {
+            Self::Resident(rec) => Ok(*rec),
+            Self::Offset(pos) => {
+                if cursor.is_none() {
+                    *cursor = Some(Reader::from_path(path)?);
+                }
+                let reader = cursor.as_mut().unwrap();
+                reader.seek(pos)?;
+                let mut rec = Record::new();
+                reader
+                    .read(&mut rec)
+                    .context("Missing mate at saved BAM offset")??;
+                Ok(rec)
+            }
+        }
+    }
+}
+
 pub(super) fn for_each_fragment(
     bam_path: &Path,
     io_threads: usize,
@@ -139,12 +166,26 @@ pub(super) fn for_each_fragment(
     // Adjacent reads use a single reusable slot. Non-adjacent mates are
     // recovered by name and read group, with one pending record per end.
     type MateKey = (Vec<u8>, Option<String>, bool);
-    let mut pending: FxHashMap<MateKey, (usize, Record)> = FxHashMap::default();
+    let cache_limit = std::env::var("MFSFLOW_MATE_CACHE_RECORDS")
+        .ok()
+        .map(|v| v.parse::<usize>())
+        .transpose()
+        .context("Invalid MFSFLOW_MATE_CACHE_RECORDS")?
+        .unwrap_or(65536);
+    let mut cursor = None;
+    let mut warned = false;
+    let mut pending: FxHashMap<MateKey, (usize, PendingMate)> = FxHashMap::default();
     let mut peak_pending = 0;
-    let mut previous: Option<(usize, Record)> = None;
+    let mut previous: Option<(usize, Record, Option<i64>)> = None;
     let mut record = Record::new();
+    let mut spare = Record::new();
     let mut ordinal = 0;
-    while let Some(res) = reader.read(&mut record) {
+    loop {
+        let offset = (paired_end && pending.len() >= cache_limit).then(|| reader.tell());
+        let Some(res) = reader.read(&mut record) else {
+            break;
+        };
+
         res.context("Error reading STAR BAM record")?;
         if record.is_secondary() || record.is_supplementary() {
             if retain_nonprimary {
@@ -160,14 +201,14 @@ pub(super) fn for_each_fragment(
             continue;
         }
         ordinal += 1;
-        if let Some((index, prior)) = previous.take() {
+        if let Some((index, prior, saved)) = previous.take() {
             if prior.qname() == record.qname()
                 && aux_str(&prior, b"RG") == aux_str(&record, b"RG")
                 && prior.is_first_in_template() != record.is_first_in_template()
             {
                 let mut pair = [prior, record];
                 on_fragment(&mut pair)?;
-                record = std::mem::take(&mut pair[1]);
+                [spare, record] = pair;
                 continue;
             }
             let key = (
@@ -175,7 +216,16 @@ pub(super) fn for_each_fragment(
                 aux_str(&prior, b"RG").map(str::to_owned),
                 prior.is_first_in_template(),
             );
-            if pending.insert(key, (index, prior)).is_some() {
+            let mate = if let Some(pos) = saved {
+                if !warned {
+                    eprintln!("count-dge: mate cache limit {cache_limit} reached for {}, using BAM offsets",bam_path.display());
+                    warned = true;
+                }
+                PendingMate::Offset(pos)
+            } else {
+                PendingMate::Resident(Box::new(prior))
+            };
+            if pending.insert(key, (index, mate)).is_some() {
                 bail!(
                     "Multiple primary records for the same read end in {}",
                     bam_path.display()
@@ -190,19 +240,34 @@ pub(super) fn for_each_fragment(
                 !record.is_first_in_template(),
             );
             if let Some((_, mate)) = pending.remove(&key) {
+                let mate = mate.load(bam_path, &mut cursor)?;
+                if mate.qname() != key.0
+                    || aux_str(&mate, b"RG") != key.1.as_deref()
+                    || mate.is_first_in_template() != key.2
+                {
+                    bail!("BAM mate offset mismatch in {}", bam_path.display());
+                }
                 let mut pair = [mate, record];
                 on_fragment(&mut pair)?;
-                record = std::mem::take(&mut pair[1]);
+                [spare, record] = pair;
                 continue;
             }
         }
-        previous = Some((ordinal, std::mem::take(&mut record)));
+        previous = Some((
+            ordinal,
+            std::mem::replace(&mut record, std::mem::take(&mut spare)),
+            offset,
+        ));
         peak_pending = peak_pending.max(pending.len() + 1);
     }
 
-    let mut orphans: Vec<_> = pending.into_values().chain(previous).collect();
+    let mut orphans: Vec<_> = pending.into_values().collect();
     orphans.sort_unstable_by_key(|(ordinal, _)| *ordinal);
-    for (_, mut record) in orphans {
+    for (_, mate) in orphans {
+        let mut record = mate.load(bam_path, &mut cursor)?;
+        on_fragment(std::slice::from_mut(&mut record))?;
+    }
+    if let Some((_, mut record, _)) = previous {
         on_fragment(std::slice::from_mut(&mut record))?;
     }
     Ok(peak_pending)

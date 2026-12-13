@@ -87,7 +87,7 @@ pub(super) fn run_input_pass1(
     gene_to_idx: &FxHashMap<String, usize>,
     io_threads: usize,
 ) -> Result<InputPass1State> {
-    let mut state = InputPass1State {
+    let new_state = || InputPass1State {
         read_stats: FxHashMap::default(),
         coverage: Coverage::new(input.coverage_sample_fraction),
         read_exon: FxHashMap::default(),
@@ -97,63 +97,25 @@ pub(super) fn run_input_pass1(
         global_umis: FxHashMap::default(),
     };
 
+    let mut state = new_state();
+    // A barcode has exactly one owner per input. No duplicate UMI tables per thread.
+    let shard_count = (rayon::current_num_threads() / spec.inputs.len())
+        .clamp(1, 8)
+        .min(spec.barcodes.len().max(1));
+    let mut shards: Vec<_> = (0..shard_count)
+        .map(|_| (new_state(), Vec::<(usize, usize)>::new()))
+        .collect();
+
     let cov_prefix = format!("{}|{}|", spec.coverage_sample_seed, input.source_label);
     let mut cov_blocks: Vec<(i64, i64)> = Vec::with_capacity(16);
 
     let paired_end = spec.read_layout.eq_ignore_ascii_case("PE");
     let mut mapped_reads = 0;
     let started = Instant::now();
-    let mut accumulate = |records: &[Record], assigned: Option<(usize, FragAssignResult<'_>)>| {
-        if spec.defer_coverage_sampling {
-            // Match the former samtools view -c -F 2308 [-f 64].
-            // The iterator has already excluded nonprimary records.
-            mapped_reads += records
-                .iter()
-                .filter(|record| {
-                    !record.is_unmapped() && (!paired_end || record.is_first_in_template())
-                })
-                .count() as u64;
-        }
-        let Some((rep_idx, assigned)) = assigned else {
-            return;
-        };
-
-        let rep = &records[rep_idx];
-        let cb_opt = aux_str(rep, b"CB").filter(|s| !s.is_empty());
-        if let Some(cb) = cb_opt {
-            let entry = if let Some(m) = state.read_stats.get_mut(cb) {
-                m
-            } else {
-                state.read_stats.entry(cb.to_string()).or_default()
-            };
-            *entry.entry(assigned.category).or_insert(0) += 1;
-            if input.source_label == "UMI" {
-                *entry.entry("UMI_Reads").or_insert(0) += 1;
-            } else if input.source_label == "Internal" {
-                *entry.entry("Internal_Reads").or_insert(0) += 1;
-            }
-        } else {
-            let entry = state.read_stats.entry("__NO_CB__".to_string()).or_default();
-            *entry.entry("Unused BC").or_insert(0) += 1;
-        }
-
-        if spec.collect_coverage && !spec.defer_coverage_sampling {
-            state.coverage.observe(
-                rep,
-                cov_prefix.as_bytes(),
-                cov_by_tid,
-                gene_models,
-                &mut cov_blocks,
-            );
-        }
-
-        if records.iter().all(Record::is_unmapped) {
-            return;
-        }
-        let Some(bc_idx) = cb_opt.and_then(|cb| bc_to_idx.get(cb).copied()) else {
-            return;
-        };
-
+    let accumulate = |state: &mut InputPass1State,
+                      rep: &Record,
+                      bc_idx: usize,
+                      assigned: &FragAssignResult<'_>| {
         let umi_key = aux_str(rep, b"UR")
             .filter(|s| !s.is_empty())
             .map(|s| UmiKey::from_bytes(s.as_bytes()));
@@ -234,12 +196,72 @@ pub(super) fn run_input_pass1(
                     })
                 })
                 .collect();
-            for (records, assignment) in batch.iter().zip(assignments) {
-                accumulate(records, assignment);
+            // Keep coverage in fragment order; integer updates are independent.
+            for (idx, (records, assignment)) in batch.iter().zip(&assignments).enumerate() {
+                if spec.defer_coverage_sampling {
+                    mapped_reads += records
+                        .iter()
+                        .filter(|r| !r.is_unmapped() && (!paired_end || r.is_first_in_template()))
+                        .count() as u64;
+                }
+                let Some((rep_idx, assigned)) = assignment else {
+                    continue;
+                };
+                let rep = &records[*rep_idx];
+                let cb = aux_str(rep, b"CB").filter(|s| !s.is_empty());
+                let name = cb.unwrap_or("__NO_CB__");
+                let stats = if let Some(m) = state.read_stats.get_mut(name) {
+                    m
+                } else {
+                    state.read_stats.entry(name.to_owned()).or_default()
+                };
+                if cb.is_some() {
+                    *stats.entry(assigned.category).or_default() += 1;
+                    match input.source_label.as_str() {
+                        "UMI" => *stats.entry("UMI_Reads").or_default() += 1,
+                        "Internal" => *stats.entry("Internal_Reads").or_default() += 1,
+                        _ => {}
+                    }
+                } else {
+                    *stats.entry("Unused BC").or_default() += 1;
+                }
+                if spec.collect_coverage && !spec.defer_coverage_sampling {
+                    state.coverage.observe(
+                        rep,
+                        cov_prefix.as_bytes(),
+                        cov_by_tid,
+                        gene_models,
+                        &mut cov_blocks,
+                    );
+                }
+                if let Some(&bc) = cb.and_then(|c| bc_to_idx.get(c)) {
+                    if !records.iter().all(Record::is_unmapped) {
+                        if shard_count == 1 {
+                            accumulate(&mut state, rep, bc, assigned);
+                        } else {
+                            shards[bc % shard_count].1.push((idx, bc));
+                        }
+                    }
+                }
+            }
+            if shard_count > 1 {
+                shards.par_iter_mut().for_each(|(local, items)| {
+                    for (idx, bc) in items.drain(..) {
+                        let (rep_idx, assigned) = assignments[idx].as_ref().unwrap();
+                        accumulate(local, &batch[idx][*rep_idx], bc, assigned);
+                    }
+                });
             }
             Ok(())
         })?;
 
+    for (local, _) in shards {
+        state.read_exon.extend(local.read_exon);
+        state.read_intron.extend(local.read_intron);
+        state.umi_exon.extend(local.umi_exon);
+        state.umi_intron.extend(local.umi_intron);
+        state.global_umis.extend(local.global_umis);
+    }
     if spec.defer_coverage_sampling {
         state.coverage.fraction = coverage_fraction(mapped_reads, spec.coverage_target_reads);
     }

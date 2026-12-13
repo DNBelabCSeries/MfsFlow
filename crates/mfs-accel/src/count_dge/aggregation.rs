@@ -13,7 +13,6 @@ pub(super) struct MergedCounts {
     pub(super) coverage: Vec<Coverage>,
     pub(super) read_exon: FxHashMap<usize, FxHashMap<usize, u64>>,
     pub(super) read_intron: FxHashMap<usize, FxHashMap<usize, u64>>,
-    pub(super) read_inex: FxHashMap<usize, FxHashMap<usize, u64>>,
     pub(super) per_bc_pass1: FxHashMap<usize, BarcodePass1Data>,
 }
 
@@ -90,18 +89,6 @@ pub(super) fn merge_input_counts(
         }
     }
 
-    let mut read_inex = FxHashMap::default();
-    if spec.count_introns {
-        for counts in [&read_exon, &read_intron] {
-            for (&barcode, genes) in counts {
-                let combined: &mut FxHashMap<usize, u64> = read_inex.entry(barcode).or_default();
-                for (&gene, &count) in genes {
-                    *combined.entry(gene).or_insert(0) += count;
-                }
-            }
-        }
-    }
-
     if spec.prefiltered_unused_bc_reads > 0 {
         let entry = total_read_stats.entry("__NO_CB__".to_string()).or_default();
         *entry.entry("Unused BC".to_string()).or_insert(0) += spec.prefiltered_unused_bc_reads;
@@ -112,7 +99,6 @@ pub(super) fn merge_input_counts(
         coverage,
         read_exon,
         read_intron,
-        read_inex,
         per_bc_pass1,
     }
 }

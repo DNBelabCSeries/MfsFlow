@@ -14,7 +14,10 @@ mod tests;
 
 use bam_output::{fixed_barcode_corrector, write_flat_batch, BamOutput, BamWriteScratch};
 use filter::{process_mate_chunk_slice, FlatBamBatch};
-use input::{stream_group_chunks, MateGroupChunk, DEFAULT_CHUNK_RECORDS};
+use input::{
+    new_fastq_chunk_pool, recycle_mate_group, stream_group_chunks, FastqChunkPool, MateGroupChunk,
+    DEFAULT_CHUNK_RECORDS,
+};
 pub use serial::run;
 use stats::{add_q30_slot, bc_stats_inc, Q30Counters};
 pub use streaming::run_stream;

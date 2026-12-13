@@ -1,6 +1,7 @@
 """Run fused Rust Counting or the featureCounts fallback."""
 
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -119,11 +120,16 @@ def run_counting_stage(runtime, run_stage_cmd):
             else:
                 if probe.returncode == 0 and "reference_dictionary_validation" in probe.stdout:
                     sorted_bam = _as_bool(config.get("make_sorted_bam"))
-                    if sorted_bam or _as_bool(config.get("make_ub_bam")):
+                    if (sorted_bam and "sort_space_check" not in probe.stdout) or (
+                        not sorted_bam and _as_bool(config.get("make_ub_bam"))
+                    ):
                         _log_fused_bam_space(
                             (umi_aligned, int_aligned), analysis_dir, perf_opts.get("tmp_root"), sorted_bam,
                         )
                     settings = fused_thread_settings(perf_opts, config.get("num_threads", 4), sorted_bam)
+                    memory_record = os.path.join(analysis_dir, "logs", f"{project}.bam_sort_memory.json")
+                    if sorted_bam and "auto_sort_limit_mb" in probe.stdout:
+                        remove_path(memory_record)
                     run_stage_cmd(
                         [
                             python_exec, resolve_script("run_fused_count_dge.py"), yaml_file,
@@ -144,6 +150,9 @@ def run_counting_stage(runtime, run_stage_cmd):
                         execution["bam_sort"] = resolve_fused_bam_sort(
                             settings, probe.stdout, getattr(runtime, "exec_env", None),
                         )
+                        if "auto_sort_limit_mb" in probe.stdout and os.path.isfile(memory_record):
+                            with open(memory_record) as handle:
+                                execution["bam_sort"]["memory_mb_per_thread"] = json.load(handle)
                     return execution
         log_info("Compatible Rust count-dge unavailable. Using the featureCounts path.")
 

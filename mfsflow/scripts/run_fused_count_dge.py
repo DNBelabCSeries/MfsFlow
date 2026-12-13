@@ -216,6 +216,8 @@ def main():
         sort = resolve_fused_bam_sort(spec, help_text)
         spec["bam_sort_memory_mb"] = sort["memory_mb_per_thread"]
         if "memory_source" in sort:
+            if "auto_sort_limit_mb" in help_text:
+                spec["auto_sort_limit_mb"] = sort["job_memory_limit_mib"]
             print(
                 f"Automatic BAM sort memory: {sort['memory_mb_per_thread']} MiB per sorting thread "
                 f"from a {sort['job_memory_limit_mib']} MiB job limit ({sort['memory_source']}).",

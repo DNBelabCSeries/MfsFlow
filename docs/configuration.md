@@ -373,13 +373,13 @@ counting_opts:
 | `performance_opts.drop_unassigned_bc` | bool | false | If enabled, drop reads without a matched well before STAR and retain their count in Unused BC statistics |
 | `performance_opts.parallel_counting_postprocess` | bool | true | Process independent Internal/UMI featureCounts BAMs concurrently on platforms with `fork`; disable to reduce temporary BAM disk usage |
 | `performance_opts.fused_counting_dge` | bool | true | Use Rust count-dge by default for hybrid counting when a compatible accelerator is available. Set false to run the original featureCounts and DGE stages. Two-pass and unsupported environments retain featureCounts. |
-| `performance_opts.tmp_root` | string | null | Temporary root directory (e.g., `/dev/shm`) |
+| `performance_opts.tmp_root` | string | null | Temporary root directory (e.g., `/local/scratch`) |
 | `performance_opts.tool_cache` | string | null | Writable cache for bundled tools when the installed package is read-only |
 | `performance_opts.min_free_gb` | number | 5 | Minimum free disk space required before execution |
 | `performance_opts.disk_space_multiplier` | number | 4.0 | Estimated workspace requirement relative to FASTQ size |
 | `performance_opts.max_dge_workers` | int | null | Optional upper bound for Python counting and UMI clustering workers and the Rust DGE worker pool. This limits concurrency rather than total memory usage. |
 | `performance_opts.bam_sort_threads` | int | null | Overrides the number of additional final BAM sort threads in fused Counting. The automatic budget reserves threads for BAM tag preparation. |
-| `performance_opts.bam_sort_memory_mb` | int | null | Approximate memory per sorting thread in MiB for the final BAM in fused Counting. Null allocates half of the detected job memory limit across the sort threads, or uses the samtools default when the job limit is unknown. |
+| `performance_opts.bam_sort_memory_mb` | int | null | Approximate memory per sorting thread in MiB for the final BAM in fused Counting. Null initially budgets half of the detected job memory limit across sort threads, or uses the samtools default when the job limit is unknown. |
 | `performance_opts.samtools_view_threads` | int | null | Extra BGZF workers for STAR's SAM input conversion. An explicit value shares `num_threads` with STAR. Zero disables extra BGZF workers. |
 | `performance_opts.star_genome_load` | string | NoSharedMemory | Set to `LoadAndKeep` to reuse an index in shared memory on the same Linux node. Requires a STAR index with embedded splice junctions and single-pass mapping without additional reference sequences or junctions. STAR keeps this allocation until removed with `STAR --genomeDir INDEX --genomeLoad Remove`. |
 | `performance_opts.mapping_timeout_sec` | number | null | Optional timeout for each corrector-to-STAR mapping stream; null disables it |
@@ -387,13 +387,23 @@ counting_opts:
 
 ### Command-Line Equivalent
 - `--threads 20` → `num_threads: 20`
-- `--tmpRoot /dev/shm` → `performance_opts.tmp_root: /dev/shm`
+- `--tmpRoot /local/scratch` → `performance_opts.tmp_root: /local/scratch`
 - `--embedded-barcode-two-pass` → `performance_opts.embedded_barcode_two_pass: true`
 - `--samtools-view-threads 6` → `performance_opts.samtools_view_threads: 6`
 - `--star-genome-load LoadAndKeep` → `performance_opts.star_genome_load: LoadAndKeep`
 - `--bam-sort-threads 8 --bam-sort-memory-mb 1024` sets the final BAM sort to eight extra workers and approximately 1 GiB of memory per sorting thread.
 
-Automatic BAM sort memory uses the lowest limit available from Linux cgroups or the Slurm job allocation. The pipeline divides half of that limit by the actual sort worker count, with one worker used for the calculation when `samtools sort -@ 0` is selected. For example, a 64 GiB job with `-@ 15` uses `-m 2184M`. Set `--bam-sort-memory-mb` to override the calculation. The pipeline log and report show the chosen value.
+Automatic BAM sort memory uses the lowest limit available from Linux cgroups or the Slurm job allocation. The pipeline divides half of that limit by the actual sort worker count, with one worker used for the calculation when `samtools sort -@ 0` is selected. For example, a 64 GiB job with `-@ 15` starts with `-m 2184M`. Set `--bam-sort-memory-mb` to override the calculation. Immediately before sorting, the accelerator caps the automatic buffer at 75% of the smaller of available host memory and job memory minus its current RSS. Manual overrides take precedence. This estimate cannot account for every other process in a shared job. The pipeline log and report show the chosen value.
+
+Fused Counting requests chromosome-bucketed sorting for multi-contig references when the combined STAR BAM size reaches 256 MiB. Set `MFSFLOW_BUCKET_SORT=0` to use piped sorting or `MFSFLOW_BUCKET_SORT=1` to request buckets even for smaller inputs. Both automatic and requested buckets require disk-backed scratch and enough estimated space. If the check fails, the accelerator pipes records to `samtools sort`. Each nonempty bucket, including unplaced records, is sorted separately before concatenation and indexing.
+
+The accelerator estimates one tagged BAM at 1.5 times the combined STAR BAM size. Bucket sorting budgets up to three such copies in scratch for the raw buckets, the largest sorted bucket and sort spill. Piped sorting estimates one scratch copy. Allow another copy for the final BAM on a separate output device. On a shared device the peak estimate is three copies for buckets or two for piped sorting. Actual compression, quotas and concurrent jobs can change the space required.
+
+`MFSFLOW_MATE_CACHE_RECORDS` defaults to 65536 per input. Beyond that many pending mates, new distant mates use BGZF offsets into the original seekable STAR BAM. Names and offsets still consume memory. Frequent seeks can slow down highly disordered input.
+
+Set `MFSFLOW_PROFILE_BAM_WRITEBACK=1` to record read, tag, write and channel wait times. Concurrent durations overlap. Use wall time for elapsed time.
+
+`logs/pipeline_resources.tsv` records average CPU cores alongside CPU seconds. The `scope` column distinguishes a whole stage from a command. Both measure the pipeline process tree over their respective time windows. Nested windows share one sampler and overlap, so do not add their totals. On Linux, `stage_tree_rss_mb` samples summed resident memory at section boundaries and every 0.5 seconds. Short peaks can be missed and shared pages can be counted twice. `rss_peak_mb` retains the historical lifetime high-water metric. Read and write bytes come from Linux process I/O counters including reaped children. Cached and network filesystem traffic may not appear. Missing metrics are blank. Resuming a run with the old header keeps its columns and adds the sampled metrics to details.
 
 ### Example
 ```yaml
@@ -406,7 +416,7 @@ performance_opts:
   fused_counting_dge: true
   samtools_view_threads: null
   star_genome_load: NoSharedMemory
-  tmp_root: null          # or "/dev/shm"
+  tmp_root: null          # or "/local/scratch"
   tool_cache: null        # or "/path/to/writable/mfsflow-tool-cache"
   max_dge_workers: null   # or a positive integer such as 8
   bam_sort_threads: null  # or a positive integer
@@ -436,16 +446,10 @@ Enable streaming (`true`) only when temporary disk space is constrained. It
 avoids corrected intermediate BAMs, but its single Python producer can limit
 STAR throughput on high-core hosts.
 
-### Using `/dev/shm` for Temporary Files
-If you have sufficient RAM:
-```yaml
-performance_opts:
-  tmp_root: /dev/shm
-```
+### Choosing a temporary directory
+Prefer a writable node-local SSD. For example, set `--tmpRoot /local/scratch` when that directory is available. A memory-backed directory such as `/dev/shm` uses job memory and has a separate capacity limit. Other stages can still place large files there.
 
-This will store temporary files in memory, significantly reducing I/O latency.
-
-**Warning**: Ensure you have enough RAM. 64GB+ recommended for large datasets.
+When scratch is memory-backed or too small for estimated piped spill, the final BAM sort redirects spill to the output directory if it is on a separate disk-backed device with room for both spill and output. Otherwise, check the logged warnings. Estimated memory-backed storage is deducted from the job limit when tuning automatic sort buffers. Explicit sort memory overrides still take precedence. This check cannot prevent all out-of-memory or disk-full failures.
 
 ## Output Options
 

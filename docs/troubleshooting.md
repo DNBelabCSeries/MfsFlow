@@ -416,7 +416,7 @@ ERROR: Output directory already exists: /path/to/output
 
 2. **Use fast storage**:
    - Copy input data to local SSD
-   - Use `/dev/shm` for temporary files
+   - Use a node-local SSD with enough free space for temporary files
 
 3. **Disable unnecessary outputs or check Rust acceleration**:
    - On Linux, `mfs-accel` is enabled by default for Filtering (`fqfilter-stream`), Counting, and DGE (`fused_counting_dge: true`). If troubleshooting backend-specific issues, you can temporarily disable `fused_counting_dge` or `use_rust_*` in `run_config.yaml`.

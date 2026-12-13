@@ -70,7 +70,7 @@ def build_parser():
         "--tmp-root",
         dest="tmpRoot",
         metavar="DIR",
-        help="Writable temporary root for chunk BAM/FASTQ files, e.g. /dev/shm",
+        help="Writable temporary root for chunk BAM/FASTQ files, prefer a node-local SSD",
     )
     parser.add_argument(
         "--embedded-barcode-two-pass", action="store_true", default=None,

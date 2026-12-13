@@ -24,7 +24,8 @@ pub(crate) use bam_output::unique_run_token;
 use bam_output::write_ub_bam_parallel;
 pub(crate) use clustering::{cluster_barcodes, BarcodePass1Data, ClusteredUmis};
 pub(crate) use output::{
-    summarize_exon_intron, write_json_atomic, write_sparse_matrix, CellMatrixStats,
+    summarize_exon_intron, write_json_atomic, write_sparse_matrix,
+    write_sparse_matrix_with_additional, CellMatrixStats,
 };
 use partition::partition_contiguous_tids;
 use pass1::{count_indexed_bam, Pass1Counts};

@@ -565,3 +565,198 @@ fn test_count_dge_counts_r2_only_mapped_exon_and_intron() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_bucketed_bam_writer_routes_contigs_and_unmapped_in_order() {
+    use super::bam_output::{build_tid_to_bucket, BucketedBamWriter};
+    use super::writeback::BamRecordSink;
+
+    let dir = temp_dir("bucketed_bam_writer");
+    let mut header = Header::new();
+    for (name, len) in [("chr1", 1000), ("chr2", 1000), ("chr3", 1000)] {
+        header.push_record(
+            HeaderRecord::new(b"SQ")
+                .push_tag(b"SN", name)
+                .push_tag(b"LN", len),
+        );
+    }
+    let (tid_to_bucket, num_mapped) = build_tid_to_bucket(&header);
+    assert_eq!(tid_to_bucket.len(), 3);
+    assert!((1..=24).contains(&num_mapped));
+    assert!(tid_to_bucket.windows(2).all(|w| w[0] <= w[1]));
+
+    let mut writer = BucketedBamWriter::new(dir.clone(), header, tid_to_bucket.clone(), num_mapped);
+    for (qname, tid, pos, flags) in [
+        (b"r_chr3".as_slice(), 2i32, 10i64, 99u16),
+        (b"r_unplaced".as_slice(), -1i32, -1i64, 77u16),
+        (b"r_chr1".as_slice(), 0i32, 20i64, 99u16),
+    ] {
+        let mut rec = Record::new();
+        let cigar = (tid >= 0).then(|| CigarString(vec![Cigar::Match(20)]));
+        rec.set(qname, cigar.as_ref(), b"ACGTACGTACGTACGTACGT", &[30; 20]);
+        rec.set_tid(tid);
+        rec.set_pos(pos);
+        rec.set_flags(flags);
+        writer.write_record(&rec).unwrap();
+    }
+
+    let buckets = writer.finish();
+    // chr2 had no records so it must not create a file.
+    assert_eq!(buckets.len(), 3);
+    assert_eq!(buckets[0].0, tid_to_bucket[0]);
+    assert_eq!(buckets[1].0, tid_to_bucket[2]);
+    assert_eq!(buckets[2].0, num_mapped);
+    for (_idx, path, count) in &buckets {
+        assert_eq!(*count, 1);
+        assert!(path.is_file());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn distant_mates_and_orphans_are_emitted_in_order() {
+    let dir = temp_dir("distant");
+    let path = dir.join("distant.bam");
+    let mut h = Header::new();
+    h.push_record(
+        HeaderRecord::new(b"SQ")
+            .push_tag(b"SN", "chr1")
+            .push_tag(b"LN", 1000),
+    );
+    let mut w = Writer::from_path(&path, &h, rust_htslib::bam::Format::Bam).unwrap();
+    for (name, flag) in [
+        ("a", 77u16),
+        ("b", 77),
+        ("c", 77),
+        ("a", 141),
+        ("d", 77),
+        ("b", 141),
+    ] {
+        let mut rec = Record::new();
+        rec.set(name.as_bytes(), None, b"ACGT", &[30; 4]);
+        rec.set_flags(flag);
+        rec.set_tid(-1);
+        rec.set_pos(-1);
+        w.write(&rec).unwrap();
+    }
+    drop(w);
+    let mut seen = Vec::new();
+    fragment::for_each_fragment(&path, 2, true, false, |records| {
+        seen.push((records[0].qname()[0], records.len()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, vec![(b'a', 2), (b'b', 2), (b'c', 1), (b'd', 1)]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn test_count_dge_clears_stale_gene_tags_on_unassigned_reads() {
+    let dir = temp_dir("stale_tags");
+    let umi_bam = dir.join("umi.Aligned.out.bam");
+    let exon_saf = dir.join("exon.saf");
+    let gtf = dir.join("genes.gtf");
+    let out_bam = dir.join("final.bam");
+    let spec_path = dir.join("spec.json");
+
+    fs::write(
+        &gtf,
+        "chr1\tT\texon\t1\t100\t.\t+\t.\tgene_id \"G1\"; transcript_id \"T1\"; gene_name \"GeneOne\";\n",
+    )
+    .unwrap();
+    fs::write(
+        &exon_saf,
+        "GeneID\tChr\tStart\tEnd\tStrand\nG1\tchr1\t1\t100\t+\n",
+    )
+    .unwrap();
+
+    let mut header = Header::new();
+    header.push_record(
+        HeaderRecord::new(b"SQ")
+            .push_tag(b"SN", "chr1")
+            .push_tag(b"LN", 1000),
+    );
+    {
+        let mut writer =
+            Writer::from_path(&umi_bam, &header, rust_htslib::bam::Format::Bam).unwrap();
+        let write_pair = |writer: &mut Writer, qname: &[u8], pos: i64, stale: bool| {
+            for (flags, p) in [(99u16, pos), (147u16, pos + 20)] {
+                let mut rec = Record::new();
+                rec.set(
+                    qname,
+                    Some(&CigarString(vec![Cigar::Match(20)])),
+                    b"ACGTACGTACGTACGTACGT",
+                    &[30; 20],
+                );
+                rec.set_tid(0);
+                rec.set_pos(p);
+                rec.set_flags(flags);
+                rec.push_aux(b"CB", Aux::String("A1")).unwrap();
+                rec.push_aux(b"UR", Aux::String("ACGT")).unwrap();
+                if stale {
+                    rec.push_aux(b"GX", Aux::String("G1")).unwrap();
+                    rec.push_aux(b"GN", Aux::String("GeneOne")).unwrap();
+                    rec.push_aux(b"XT", Aux::String("G1")).unwrap();
+                    rec.push_aux(b"XN", Aux::I32(1)).unwrap();
+                    rec.push_aux(b"RE", Aux::String("E")).unwrap();
+                    rec.push_aux(b"UB", Aux::String("ACGT")).unwrap();
+                }
+                writer.write(&rec).unwrap();
+            }
+        };
+        write_pair(&mut writer, b"exon_ok", 10, false);
+        write_pair(&mut writer, b"intergenic_stale", 500, true);
+    }
+
+    let spec = serde_json::json!({
+        "inputs": [{"bam": umi_bam, "source_label": "UMI", "strand_mode": 1, "coverage_sample_fraction": 1.0}],
+        "exon_saf": exon_saf,
+        "intron_saf": null,
+        "gtf": gtf,
+        "out_dir": dir,
+        "project": "proj",
+        "barcodes": ["A1"],
+        "genes": [["G1", "GeneOne"]],
+        "ham_dist": 1,
+        "count_introns": false,
+        "collect_global_umis": false,
+        "collect_coverage": false,
+        "coverage_sample_seed": 42,
+        "coverage_target_reads": 100,
+        "read_count_unit": "read_pairs",
+        "read_layout": "PE",
+        "out_bam": out_bam,
+        "sort_out_bam": false,
+        "threads": 1
+    });
+    fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+
+    run(CountDgeArgs { spec: spec_path }).unwrap();
+
+    let cms: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.join("stats/proj.cell_matrix_stats.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cms["read"]["exon"]["A1"]["umis"], 1);
+
+    let mut reader = Reader::from_path(&out_bam).unwrap();
+    let recs: Vec<Record> = reader.records().map(|r| r.unwrap()).collect();
+    assert_eq!(recs.len(), 4);
+    for rec in &recs[0..2] {
+        assert_eq!(aux_str(rec, b"GX"), Some("G1"));
+        assert_eq!(aux_str(rec, b"RE"), Some("E"));
+        assert_eq!(aux_str(rec, b"UB"), Some("ACGT"));
+    }
+    for rec in &recs[2..4] {
+        assert_eq!(aux_str(rec, b"XS"), Some("Unassigned_NoFeatures"));
+        assert_eq!(aux_str(rec, b"RE"), Some("I"));
+        assert_eq!(aux_str(rec, b"GX"), None);
+        assert_eq!(aux_str(rec, b"GN"), None);
+        assert_eq!(aux_str(rec, b"XT"), None);
+        assert!(rec.aux(b"XN").is_err());
+        assert_eq!(aux_str(rec, b"UB"), None);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

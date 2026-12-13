@@ -70,6 +70,58 @@ class PipelineModuleSchedulingTests(unittest.TestCase):
         self.assertIn("mfsflow_s1", command)
         self.assertIn("mfsflow_s2", command)
 
+    def test_pipeline_timer_writes_structured_resources_tsv(self):
+        from mfsflow.timer import PipelineTimer
+
+        with tempfile.TemporaryDirectory() as directory:
+            timing_path = Path(directory) / "logs" / "pipeline_timing.tsv"
+            timer = PipelineTimer(str(timing_path), "P1")
+            with timer.section("Filtering"):
+                pass
+
+            resources_path = Path(directory) / "logs" / "pipeline_resources.tsv"
+            self.assertTrue(timing_path.is_file())
+            self.assertTrue(resources_path.is_file())
+            lines = resources_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                lines[0],
+                "timestamp\tproject\tstage\tstatus\twall_sec\tcpu_user_sec\tcpu_sys_sec\trss_peak_mb\tstage_tree_rss_mb\tread_bytes\twrite_bytes\tavg_cpu_cores\tscope\tdetails",
+            )
+            fields = lines[1].split("\t")
+            self.assertEqual(fields[1:4], ["P1", "Filtering", "ok"])
+            self.assertGreaterEqual(float(fields[4]), 0.0)
+            self.assertGreater(float(fields[7]), 0.0)
+
+    def test_nested_resource_windows_share_sampler_and_keep_independent_peaks(self):
+        from mfsflow import resource_monitor as monitor
+
+        with mock.patch.object(Path, "exists", return_value=True), \
+                mock.patch.object(monitor.threading, "Thread") as worker, \
+                mock.patch.object(monitor, "_rss_kib", side_effect=[8192, 1024, 2048, 1024]), \
+                mock.patch.object(monitor, "_disk_bytes", side_effect=[(0, 1), (1, 2), (3, 5), (5, 9)]):
+            with monitor.sample_resources() as outer:
+                with monitor.sample_resources() as inner:
+                    pass
+                worker.return_value.join.assert_not_called()
+            worker.assert_called_once()
+            worker.return_value.join.assert_called_once()
+            self.assertEqual(inner, ["stage_tree_rss_mb=2.0", "read_bytes=2", "write_bytes=3"])
+            self.assertEqual(outer, ["stage_tree_rss_mb=8.0", "read_bytes=5", "write_bytes=8"])
+
+    def test_nested_command_scopes(self):
+        import csv
+        from mfsflow.commands import run_stage_cmd
+        from mfsflow.timer import PipelineTimer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            timer = PipelineTimer(root / "timing.tsv", "P1")
+            with timer.section("Filtering"), (root / "log").open("w") as log:
+                run_stage_cmd([sys.executable, "-c", "pass"], "filter", log, None, timer, log.name)
+            with open(timer.resources_path) as handle:
+                rows = list(csv.DictReader(handle, delimiter="\t"))
+            self.assertEqual([row["scope"] for row in rows], ["command", "stage"])
+
 
 if __name__ == "__main__":
     unittest.main()

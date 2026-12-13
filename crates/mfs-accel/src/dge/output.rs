@@ -56,13 +56,40 @@ pub(crate) fn write_sparse_matrix(
     expression_root: &Path,
     subdir_name: &str,
 ) -> Result<()> {
+    write_sparse_matrix_with_additional(counts, None, genes, barcodes, expression_root, subdir_name)
+}
+
+pub(crate) fn write_sparse_matrix_with_additional(
+    counts: &FxHashMap<usize, FxHashMap<usize, u64>>,
+    additional_counts: Option<&FxHashMap<usize, FxHashMap<usize, u64>>>,
+    genes: &[[String; 2]],
+    barcodes: &[String],
+    expression_root: &Path,
+    subdir_name: &str,
+) -> Result<()> {
     let full_dir = expression_root.join(subdir_name);
     fs::create_dir_all(&full_dir)?;
 
     let mut nnz: usize = 0;
+    let mut entries: Vec<(usize, u64)> = Vec::new();
     for bc_idx in 0..barcodes.len() {
-        if let Some(gmap) = counts.get(&bc_idx) {
-            nnz += gmap.values().filter(|&&c| c > 0).count();
+        if let Some(additional_counts) = additional_counts {
+            let primary = counts.get(&bc_idx);
+            nnz += primary
+                .into_iter()
+                .flat_map(|m| m.values())
+                .filter(|&&n| n > 0)
+                .count();
+            if let Some(extra) = additional_counts.get(&bc_idx) {
+                nnz += extra
+                    .iter()
+                    .filter(|&(gene, &n)| {
+                        n > 0 && primary.and_then(|m| m.get(gene)).copied().unwrap_or(0) == 0
+                    })
+                    .count();
+            }
+        } else if let Some(gene_counts) = counts.get(&bc_idx) {
+            nnz += gene_counts.values().filter(|&&count| count > 0).count();
         }
     }
 
@@ -83,19 +110,10 @@ pub(crate) fn write_sparse_matrix(
         writeln!(gz, "%%MatrixMarket matrix coordinate integer general")?;
         writeln!(gz, "%")?;
         writeln!(gz, "{} {} {}", genes.len(), barcodes.len(), nnz)?;
-        let mut entries: Vec<(usize, u64)> = Vec::new();
         for col_idx in 0..barcodes.len() {
-            if let Some(gmap) = counts.get(&col_idx) {
-                entries.clear();
-                entries.extend(
-                    gmap.iter()
-                        .filter(|&(_, &c)| c > 0)
-                        .map(|(&g_idx, &c)| (g_idx, c)),
-                );
-                entries.sort_unstable_by_key(|&(g_idx, _)| g_idx);
-                for &(row_idx, count) in &entries {
-                    writeln!(gz, "{} {} {}", row_idx + 1, col_idx + 1, count)?;
-                }
+            collect_matrix_entries(counts, additional_counts, col_idx, &mut entries);
+            for &(row_idx, count) in &entries {
+                writeln!(gz, "{} {} {}", row_idx + 1, col_idx + 1, count)?;
             }
         }
         gz.into_inner()?.finish()?;
@@ -127,6 +145,41 @@ pub(crate) fn write_sparse_matrix(
     fs::rename(&barcodes_tmp, &barcodes_final)?;
     fs::rename(&features_tmp, &features_final)?;
     Ok(())
+}
+
+fn collect_matrix_entries(
+    counts: &FxHashMap<usize, FxHashMap<usize, u64>>,
+    additional_counts: Option<&FxHashMap<usize, FxHashMap<usize, u64>>>,
+    barcode_idx: usize,
+    entries: &mut Vec<(usize, u64)>,
+) {
+    entries.clear();
+    for source in [Some(counts), additional_counts].into_iter().flatten() {
+        if let Some(gene_counts) = source.get(&barcode_idx) {
+            entries.extend(
+                gene_counts
+                    .iter()
+                    .filter(|&(_, &count)| count > 0)
+                    .map(|(&gene_idx, &count)| (gene_idx, count)),
+            );
+        }
+    }
+    entries.sort_unstable_by_key(|&(gene_idx, _)| gene_idx);
+
+    if additional_counts.is_none() {
+        return;
+    }
+    let mut compacted = 0;
+    for read_idx in 0..entries.len() {
+        let (gene_idx, count) = entries[read_idx];
+        if compacted > 0 && entries[compacted - 1].0 == gene_idx {
+            entries[compacted - 1].1 += count;
+        } else {
+            entries[compacted] = (gene_idx, count);
+            compacted += 1;
+        }
+    }
+    entries.truncate(compacted);
 }
 
 pub(crate) fn summarize_exon_intron(

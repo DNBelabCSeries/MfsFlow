@@ -8,8 +8,9 @@ use rustc_hash::FxHashMap;
 
 use super::bam_output::bgzf_workers_per_file;
 use super::{
-    fixed_barcode_corrector, process_mate_chunk_slice, stream_group_chunks, write_flat_batch,
-    BamOutput, BamWriteScratch, FqfilterArgs, FqfilterSpec, Q30Counters, DEFAULT_CHUNK_RECORDS,
+    fixed_barcode_corrector, new_fastq_chunk_pool, process_mate_chunk_slice, recycle_mate_group,
+    stream_group_chunks, write_flat_batch, BamOutput, BamWriteScratch, FqfilterArgs, FqfilterSpec,
+    Q30Counters, DEFAULT_CHUNK_RECORDS,
 };
 
 pub fn run(args: FqfilterArgs) -> Result<()> {
@@ -55,6 +56,7 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
     let mut q30_counters = Q30Counters::default();
     let mut bam_scratch = BamWriteScratch::default();
     let mut total = 0usize;
+    let fastq_chunk_pool = new_fastq_chunk_pool();
 
     for group in &spec.groups {
         if spec.read_limit > 0 && total >= spec.read_limit {
@@ -67,6 +69,7 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
             DEFAULT_CHUNK_RECORDS,
             parallel_mates,
             remaining,
+            &fastq_chunk_pool,
             |chunk| {
                 let out = process_mate_chunk_slice(
                     &chunk,
@@ -84,6 +87,7 @@ pub fn run(args: FqfilterArgs) -> Result<()> {
                 if !out.batch.is_empty() {
                     write_flat_batch(&mut writer, &mut bam_scratch, &out.batch)?;
                 }
+                recycle_mate_group(&fastq_chunk_pool, chunk);
                 Ok(true)
             },
         )?;

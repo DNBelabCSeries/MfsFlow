@@ -11,6 +11,7 @@ try:
 except ImportError:  # pragma: no cover - unavailable on some platforms
     resource = None
 
+from mfsflow.resource_monitor import sample_resources
 from mfsflow.logging_utils import log_error, log_info
 
 
@@ -85,11 +86,29 @@ def resource_usage_details(baseline=None):
     )
 
 
+_RESOURCE_COLUMNS = ("timestamp", "project", "stage", "status", "wall_sec",
+                     "cpu_user_sec", "cpu_sys_sec", "rss_peak_mb", "stage_tree_rss_mb",
+                     "read_bytes", "write_bytes", "avg_cpu_cores", "scope", "details")
+
+
+def _parse_resource_details(details):
+    parsed = dict.fromkeys(_RESOURCE_COLUMNS[5:-1], "")
+    for part in str(details or "").split(";"):
+        if "=" not in part:
+            continue
+        key, value = part.split("=", 1)
+        key = key.strip()
+        if key in parsed:
+            parsed[key] = value.strip()
+    return parsed
+
+
 class PipelineTimer:
     """Timer for recording pipeline stage execution times."""
 
     def __init__(self, timing_path, project):
         self.timing_path = timing_path
+        self.resources_path = os.path.join(os.path.dirname(timing_path), "pipeline_resources.tsv")
         self.project = project
         self._ensure_header()
 
@@ -98,6 +117,12 @@ class PipelineTimer:
         if not os.path.exists(self.timing_path) or os.path.getsize(self.timing_path) == 0:
             with open(self.timing_path, "w") as handle:
                 handle.write("timestamp\tproject\tstage\tstatus\tduration_sec\tduration_human\tdetails\n")
+        if not os.path.exists(self.resources_path) or os.path.getsize(self.resources_path) == 0:
+            with open(self.resources_path, "w") as handle:
+                handle.write("\t".join(_RESOURCE_COLUMNS) + "\n")
+        # Keep resumed runs with an older header rectangular.
+        with open(self.resources_path) as handle:
+            self.resource_columns = handle.readline().rstrip().split("\t")
 
     def record(self, stage, status, duration, details=""):
         safe_details = str(details or "").replace("\t", " ").replace("\n", " ")
@@ -107,21 +132,31 @@ class PipelineTimer:
                 f"{ts}\t{self.project}\t{stage}\t{status}\t{duration:.3f}\t"
                 f"{format_duration(duration)}\t{safe_details}\n"
             )
+        metrics = _parse_resource_details(safe_details)
+        if duration > 0 and metrics["cpu_user_sec"] and metrics["cpu_sys_sec"]:
+            cpu = float(metrics["cpu_user_sec"]) + float(metrics["cpu_sys_sec"])
+            metrics["avg_cpu_cores"] = f"{cpu / duration:.2f}"
+        metrics.update(timestamp=ts, project=self.project, stage=stage, status=status,
+                       wall_sec=f"{duration:.3f}", details=safe_details)
+        with open(self.resources_path, "a") as handle:
+            handle.write("\t".join(str(metrics.get(k, "")) for k in self.resource_columns) + "\n")
 
     @contextmanager
     def section(self, stage, details=""):
         start = time.perf_counter()
         usage_start = resource_usage_snapshot()
+        with_sample = []
         try:
-            yield
+            with sample_resources() as with_sample:
+                yield
         except Exception:
             duration = time.perf_counter() - start
             extra = resource_usage_details(usage_start)
-            self.record(stage, "failed", duration, ";".join(filter(None, (details, extra))))
+            self.record(stage, "failed", duration, ";".join(filter(None, (details, extra, *with_sample, "scope=stage"))))
             log_error(f"Failed {stage} (Duration: {format_duration(duration)})")
             raise
         else:
             duration = time.perf_counter() - start
             extra = resource_usage_details(usage_start)
-            self.record(stage, "ok", duration, ";".join(filter(None, (details, extra))))
+            self.record(stage, "ok", duration, ";".join(filter(None, (details, extra, *with_sample, "scope=stage"))))
             log_info(f"Finished {stage} (Duration: {format_duration(duration)})")

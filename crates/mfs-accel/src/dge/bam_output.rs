@@ -43,7 +43,7 @@ fn resolve_corrected_umi(
             let key = UmiKey::from_bytes(raw_umi.as_bytes());
             if let Some(parent) = gene_map.get(&key) {
                 return (
-                    Some(String::from_utf8_lossy(parent.as_slice()).into_owned()),
+                    Some(String::from_utf8_lossy(&parent.to_bytes()).into_owned()),
                     true,
                 );
             }

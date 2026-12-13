@@ -9,8 +9,8 @@ fn test_cluster_umis_handles_n_and_deterministic_order() {
     counts.insert(UmiKey::from_bytes(b"ACGN"), 2);
     counts.insert(UmiKey::from_bytes(b"TTTT"), 5);
     let mapping = cluster_umis(&counts, 1);
-    assert_eq!(mapping[&UmiKey::from_bytes(b"ACGN")].as_slice(), b"ACGT");
-    assert_eq!(mapping[&UmiKey::from_bytes(b"TTTT")].as_slice(), b"TTTT");
+    assert_eq!(mapping[&UmiKey::from_bytes(b"ACGN")].to_bytes(), b"ACGT");
+    assert_eq!(mapping[&UmiKey::from_bytes(b"TTTT")].to_bytes(), b"TTTT");
 }
 
 #[test]
@@ -154,4 +154,30 @@ fn test_count_indexed_bam_includes_unplaced_r1_with_mapped_mate() {
         .contains_key(&UmiKey::from_bytes(b"GGGG")));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compact_keys_preserve_length_ties_and_nonstandard_bases() {
+    for seq in [
+        b"".as_slice(),
+        b"A",
+        b"AA",
+        b"ACGNT",
+        b"ACGNTACGNTACGNTACGNTA",
+        b"ACGNTACGNTACGNTACGNTAA",
+        b"aXG",
+    ] {
+        assert_eq!(UmiKey::from_bytes(seq).to_bytes(), seq);
+    }
+    let mut counts = FxHashMap::default();
+    for seq in [b"ANT".as_slice(), b"ATT", b"AN", b"ACG"] {
+        counts.insert(UmiKey::from_bytes(seq), if seq == b"ACG" { 1 } else { 2 });
+    }
+    let map = cluster_umis(&counts, 1);
+    assert_eq!(map[&UmiKey::from_bytes(b"ATT")].to_bytes(), b"ANT");
+    assert_eq!(map[&UmiKey::from_bytes(b"AN")].to_bytes(), b"AN");
+    assert_eq!(
+        cluster_umis(&counts, 2)[&UmiKey::from_bytes(b"ATT")].to_bytes(),
+        b"ANT"
+    );
 }
