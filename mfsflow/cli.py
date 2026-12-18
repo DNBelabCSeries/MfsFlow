@@ -93,6 +93,14 @@ def build_parser():
         help="Memory in MiB per thread for the final coordinate sort (default: auto from the job memory limit)",
     )
     parser.add_argument(
+        "--no_bam",
+        "--no-bam",
+        dest="no_bam",
+        action="store_true",
+        default=False,
+        help="Skip writing the final gene-tagged/UB-corrected BAM and coordinate sort (outputs matrices, H5AD, stats, and HTML report only)",
+    )
+    parser.add_argument(
         "--stage",
         choices=STAGE_ORDER,
         metavar="STAGE",
@@ -134,6 +142,9 @@ def _apply_performance_overrides(config, args):
         value = getattr(args, key, None)
         if value is not None:
             performance[key] = value
+    if getattr(args, "no_bam", False):
+        config["make_sorted_bam"] = False
+        config["make_ub_bam"] = False
 
 
 def generate_report(config, analysis_failed=False):

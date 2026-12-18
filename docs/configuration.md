@@ -392,6 +392,7 @@ counting_opts:
 - `--samtools-view-threads 6` → `performance_opts.samtools_view_threads: 6`
 - `--star-genome-load LoadAndKeep` → `performance_opts.star_genome_load: LoadAndKeep`
 - `--bam-sort-threads 8 --bam-sort-memory-mb 1024` sets the final BAM sort to eight extra workers and approximately 1 GiB of memory per sorting thread.
+- `--no_bam` (or `--no-bam`) → `make_sorted_bam: false` and `make_ub_bam: false` (skips writing the final gene-tagged/UB-corrected BAM and coordinate sort while still producing all expression matrices, H5AD, stats, and HTML report).
 
 Automatic BAM sort memory uses the lowest limit available from Linux cgroups or the Slurm job allocation. The pipeline divides half of that limit by the actual sort worker count, with one worker used for the calculation when `samtools sort -@ 0` is selected. For example, a 64 GiB job with `-@ 15` starts with `-m 2184M`. Set `--bam-sort-memory-mb` to override the calculation. Immediately before sorting, the accelerator caps the automatic buffer at 75% of the smaller of available host memory and job memory minus its current RSS. Manual overrides take precedence. This estimate cannot account for every other process in a shared job. The pipeline log and report show the chosen value.
 

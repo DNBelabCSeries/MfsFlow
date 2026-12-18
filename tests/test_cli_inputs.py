@@ -254,6 +254,26 @@ class CliInputTests(unittest.TestCase):
             self.assertEqual(config["reference"]["GTF_file"], gz_gtf)
             self.assertEqual(config["reference"]["STAR_index"], os.path.join(tmpdir, "star"))
 
+    def test_no_bam_flag_disables_sorted_and_ub_bam_outputs(self):
+        from mfsflow.cli import _apply_performance_overrides
+
+        parser = build_parser()
+        default_args = parser.parse_args([])
+        self.assertFalse(default_args.no_bam)
+        cfg_default = {"make_sorted_bam": True, "make_ub_bam": False}
+        _apply_performance_overrides(cfg_default, default_args)
+        self.assertTrue(cfg_default["make_sorted_bam"])
+        self.assertFalse(cfg_default["make_ub_bam"])
+
+        for flag in ("--no_bam", "--no-bam"):
+            with self.subTest(flag=flag):
+                args = parser.parse_args([flag])
+                self.assertTrue(args.no_bam)
+                cfg = {"make_sorted_bam": True, "make_ub_bam": True}
+                _apply_performance_overrides(cfg, args)
+                self.assertFalse(cfg["make_sorted_bam"])
+                self.assertFalse(cfg["make_ub_bam"])
+
 
 if __name__ == "__main__":
     unittest.main()
